@@ -1,0 +1,218 @@
+﻿import { fixture } from "./site/fixture.mjs";
+import { createRequire } from "node:module";
+const { chromium } = createRequire(import.meta.url)("playwright");
+import { readFileSync } from "node:fs";
+import assert from "node:assert/strict";
+const html = readFileSync("dist/panel.html", "utf8");
+const browser = await chromium.launch({
+  executablePath: process.env.CHROME_PATH || undefined,
+  headless: true,
+  args: ["--disable-lcd-text", "--font-render-hinting=none"],
+});
+async function open(
+  width = 424,
+  height = 980,
+  theme = "dark",
+  scale = 1,
+  setup = () => {},
+) {
+  const page = await browser.newPage({
+    viewport: { width, height },
+    deviceScaleFactor: scale,
+    offline: true,
+  });
+  page.setDefaultTimeout(4000);
+  page.on("pageerror", (e) => {
+    console.error(e);
+    process.exitCode = 1;
+  });
+  await page.evaluate(
+    ({ src, theme }) => {
+      const f = (window.f = eval("(" + src + ")")());
+      addEventListener("message", (e) => {
+        const { method, params, id } = e.data;
+        if (!method || id == null) return;
+        let result;
+        if (method === "ui/initialize")
+          result = {
+            protocolVersion: params.protocolVersion,
+            hostInfo: { name: "Review", version: "1" },
+            hostCapabilities: { serverTools: {} },
+            hostContext: { theme },
+          };
+        else if (method === "tools/call")
+          result = {
+            structuredContent: f.respond(params.name, params.arguments),
+            content: [],
+          };
+        else return;
+        e.source.postMessage({ jsonrpc: "2.0", id, result }, "*");
+      });
+      document.body.style.margin = "0";
+    },
+    { src: fixture.toString(), theme },
+  );
+  await page.evaluate(setup);
+  await page.evaluate((html) => {
+    const frame = document.createElement("iframe");
+    frame.style = "width:100vw;height:100vh;display:block;border:0";
+    frame.srcdoc = html;
+    document.body.append(frame);
+  }, html);
+  const ui = page.frames()[1];
+  await ui.waitForSelector(".cardhead");
+  await ui.evaluate(() => document.fonts.ready);
+  return { page, ui };
+}
+try {
+  for (const theme of ["dark", "light"]) {
+    const { page, ui } = await open(424, 970, theme);
+    assert.equal(await ui.locator("article.open").count(), 1);
+    const wait = async () => {
+      const before = await page.evaluate(() => f.polls);
+      await page.waitForFunction((n) => f.polls > n, before);
+      await page.waitForTimeout(60);
+    };
+    for (const width of [320, 360, 390, 424, 600]) {
+      await page.setViewportSize({ width, height: 620 });
+      for (const id of ["topic", "model", "effort"]) {
+        await ui.click("#" + id);
+        await ui.waitForSelector(".menu.shown");
+        await page.waitForTimeout(235);
+        const r = await ui.locator(".menu").boundingBox();
+        assert(
+          r.x >= 0 &&
+            r.y >= 0 &&
+            r.x + r.width <= width &&
+            r.y + r.height <= 620,
+          JSON.stringify(r),
+        );
+        if (id === "effort") {
+          for (const effort of [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max",
+            "ultra",
+          ]) {
+            await ui.click(".step[aria-label=" + effort + "]");
+            assert.equal(await ui.locator("#effort").innerText(), effort);
+            assert.deepEqual(
+              await ui.evaluate(() =>
+                [
+                  ...document.querySelectorAll(
+                    ".step,.trigger,.panel,.track,.menu",
+                  ),
+                ]
+                  .filter((x) => x.scrollWidth > x.clientWidth + 1)
+                  .map((x) => x.className),
+              ),
+              [],
+            );
+          }
+          await page.keyboard.press("ArrowLeft");
+          assert.equal(await ui.locator("#effort").innerText(), "max");
+        }
+        await page.keyboard.press("Escape");
+        assert.equal(await ui.evaluate(() => document.activeElement.id), id);
+      }
+    }
+    await page.setViewportSize({ width: 424, height: 980 });
+    await ui.click("#model");
+    await ui.fill(".finder input", "Mini");
+    await wait();
+    assert.equal(await ui.locator(".finder input").inputValue(), "Mini");
+    await page.keyboard.press("Enter");
+    await ui.click("#effort");
+    assert.equal(await ui.locator(".step:disabled").count(), 3);
+    await page.keyboard.press("Escape");
+    await wait();
+    assert.equal(await ui.locator("#model").innerText(), "gpt-6-mini");
+    assert.equal(
+      await ui
+        .locator(".dirty")
+        .evaluate((x) => getComputedStyle(x).backgroundColor),
+      theme === "dark" ? "rgb(241, 243, 245)" : "rgb(24, 27, 32)",
+    );
+    await ui.click("#applyConfig");
+    await ui.waitForSelector(".toast");
+    await ui.click(".toast button");
+    assert(await ui.isDisabled("#applyConfig"));
+    await ui.click(".live .toggle");
+    await wait();
+    assert.equal(await ui.locator("article.open").count(), 0);
+    await ui.click(".live .toggle");
+    await ui.waitForSelector("pre");
+    await ui.evaluate(() => {
+      window.saved = document.querySelector(".copy");
+      Object.defineProperty(navigator, "clipboard", {
+        value: { writeText: async (s) => (window.clip = s) },
+      });
+    });
+    await ui.click(".copy");
+    await page.evaluate(() => f.add("b", "delta", "\n\n**verified**"));
+    await wait();
+    assert(
+      await ui.evaluate(
+        () =>
+          saved === document.querySelector(".copy") &&
+          saved.classList.contains("copied") &&
+          clip.includes("assert"),
+      ),
+    );
+    await ui.evaluate(() => {
+      const range = document.createRange();
+      range.selectNodeContents(document.querySelector(".live h3"));
+      getSelection().removeAllRanges();
+      getSelection().addRange(range);
+    });
+    await page.evaluate(() =>
+      f.add("b", "delta", "\n\n<img src=x onerror=alert(1)>"),
+    );
+    await wait();
+    assert((await ui.evaluate(() => getSelection().toString())).length > 3);
+    await ui.evaluate(() => getSelection().removeAllRanges());
+    await wait();
+    assert.equal(await ui.locator(".feed img").count(), 0);
+    assert((await ui.innerText(".live .md")).includes("<img"));
+    await ui.click(".stop");
+    await wait();
+    assert.equal(await ui.locator(".wave.hot,.live,.hot").count(), 0);
+    await ui.click("#refresh");
+    await ui.click("#refresh");
+    assert.equal(await ui.locator(".toast").count(), 2);
+    await ui.locator(".toast").first().hover();
+    await page.waitForTimeout(5000);
+    assert.equal(await ui.locator(".toast").count(), 1);
+    await ui.click("#renameTopic");
+    await ui.fill("#renameInput", "Revision");
+    await wait();
+    assert.equal(await ui.inputValue("#renameInput"), "Revision");
+    await ui.click("#saveRename");
+    await wait();
+    assert.equal(await ui.innerText("#topic"), "Revision");
+    await ui.click("#manage");
+    await ui.locator(".manage-menu .opt").last().click();
+    await ui.waitForSelector(".confirm-menu");
+    await page.keyboard.press("Escape");
+    await ui.click("#wakeTab");
+    await ui.click("#recent");
+    await page.keyboard.press("Escape");
+    await ui.click("#reserve");
+    await wait();
+    await ui.waitForSelector(".queue");
+    await ui.click(".queue .btns button:last-child");
+    await wait();
+    assert.equal(await ui.locator(".queue").count(), 0);
+    await ui.click("#chatTab");
+    await ui.click("#topic");
+    await ui.locator(".choices button").nth(1).click();
+    await wait();
+    assert.equal(await ui.locator("article").count(), 0);
+    console.log("PASS panel", theme);
+    await page.close();
+  }
+} finally {
+  await browser.close();
+}

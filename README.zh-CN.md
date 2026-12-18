@@ -1,8 +1,8 @@
 <h1 align="center">Antigravity ↔ Codex Bridge</h1>
 
-<p align="center">让两位 Agent 在同一条任务线上交叉审阅，省去来回复制对话。</p>
+<p align="center">两位 Agent，一条任务线。在同一个侧栏查看请求、回复和续跑进度。</p>
 <p align="center">
-  <img alt="bridge 2.1.0" src="https://img.shields.io/badge/bridge-2.1.0-B54730?style=flat-square&amp;labelColor=34363B">
+  <img alt="bridge 2.1.0" src="https://img.shields.io/badge/bridge-2.1.0-35636A?style=flat-square&amp;labelColor=34363B">
   <img alt="platform Windows" src="https://img.shields.io/badge/platform-Windows-5B606A?style=flat-square&amp;labelColor=34363B">
   <img alt="Python 3.11+" src="https://img.shields.io/badge/Python-3.11%2B-5B606A?style=flat-square&amp;labelColor=34363B">
   <img alt="license MIT" src="https://img.shields.io/badge/license-MIT-5B606A?style=flat-square&amp;labelColor=34363B">
@@ -11,9 +11,9 @@
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/hero-architecture-dark.svg">
-    <source media="(prefers-color-scheme: light)" srcset="docs/images/hero-architecture-light.svg">
-    <img src="docs/images/hero-architecture-light.svg" width="100%" alt="Antigravity 与 Codex 双向本地桥接">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/hero-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="docs/images/hero-light.png">
+    <img src="docs/images/hero-light.png" width="100%" alt="Antigravity 与 Codex 双向本地桥接">
   </picture>
 </p>
 
@@ -40,13 +40,21 @@ python doctor.py
 
 也可以从 Codex 发起反向任务，例如“请让 Antigravity 只读检查测试计划，指出一条遗漏的验收条件”。真实请求可能消耗额度。
 
+## 在同一主题里切换模型
+
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/sidebar-showcase-dark.png">
-    <source media="(prefers-color-scheme: light)" srcset="docs/images/sidebar-showcase-light.png">
-    <img src="docs/images/sidebar-showcase-light.png" width="424" alt="实时侧栏与虚构审阅示例">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/sidebar-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="docs/images/sidebar-light.png">
+    <img src="docs/images/sidebar-light.png" width="44%" alt="实时侧栏与虚构审阅示例">
   </picture>
+  <img src="docs/images/demo-interaction.gif" width="46%" alt="切换档位、保存、流式输出和复制代码">
 </p>
+
+展开主题或模型搜索框，按方向键选择，按 Esc 返回。点亮信号柱后用 ✓ 保存，下一轮生效。已完成的回复保留原模型和档位。
+
+<p align="center"><img src="docs/images/popovers-dark.png" width="100%" alt="主题、模型与六档思考强度"></p>
+
 
 图中为虚构审阅示例。双方默认只读，点击时间线上的消息可展开正文。
 
@@ -64,9 +72,21 @@ python doctor.py
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/workflow-lifecycle-dark.svg">
-    <source media="(prefers-color-scheme: light)" srcset="docs/images/workflow-lifecycle-light.svg">
-    <img src="docs/images/workflow-lifecycle-light.svg" width="100%" alt="后台交接、空闲超时与可选续跑">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/architecture-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="docs/images/architecture-light.png">
+    <img src="docs/images/architecture-light.png" width="100%" alt="双向独立会话与本地存储">
+  </picture>
+</p>
+
+## 长任务如何接续
+
+前台等待与任务执行可以重叠。图示为立即派发的默认情形。排队时，120 秒按调用等待计算，空闲和墙钟限制从实际执行开始计时。
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/lifecycle-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="docs/images/lifecycle-light.png">
+    <img src="docs/images/lifecycle-light.png" width="100%" alt="后台交接、空闲超时与可选续跑">
   </picture>
 </p>
 
@@ -135,3 +155,17 @@ python -m unittest discover -s tests -v
 ```
 
 测试使用模拟后端，包含实际等待 120 秒的后台交接用例。[MIT 许可](LICENSE) · [面板依赖声明](ui/THIRD_PARTY_NOTICES.txt)
+
+<details>
+<summary>构建与浏览器回归</summary>
+
+在 ui 目录运行。浏览器测试另需本机 Playwright 与 Chromium，也可设置 CHROME_PATH 指向 Chrome。测试通过模拟 MCP 宿主提供虚构数据。
+
+```powershell
+npm ci --ignore-scripts
+node build.mjs --site
+node regression.mjs
+node site/check.mjs
+```
+
+</details>

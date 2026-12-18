@@ -1,171 +1,30 @@
 <!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>双 Agent 实时对话</title>
-<style>
-:root{
- color-scheme:light dark;
- --paper:light-dark(#F7F6F2,#111215);--surface:light-dark(#fff,#181A1F);--rail:light-dark(#EFECE6,#20232A);
- --ink:light-dark(#16181D,#ECEEF2);--soft:light-dark(#5B606A,#969CA8);
- --line:light-dark(rgba(22,24,29,.09),rgba(255,255,255,.09));
- --rule:color-mix(in srgb,var(--ink) 18%,transparent);
- --red:light-dark(#C84B31,#E36D54);--agy:light-dark(#1F6E58,#47A889);--codex:light-dark(#35537A,#7DA3D6);
- --ease:cubic-bezier(0.2,0,0,1);--mono:var(--font-mono,"Cascadia Mono",Consolas,monospace);
- background:var(--paper,var(--color-background-primary));color:var(--ink,var(--color-text-primary));
- font:13px/1.55 var(--font-sans,"Segoe UI","Microsoft YaHei UI",sans-serif);
- font-variant-numeric:tabular-nums;overscroll-behavior:contain;
-}
-*{box-sizing:border-box}
-[hidden]{display:none!important}
-body{margin:auto;max-width:760px;padding:17px 16px 30px;overflow-wrap:anywhere}
-h1,h2,h3,h4,p,pre,blockquote,ul,ol{margin:0}
-header,h1,.qhead,.meta,.row,.topic-bar,.btns,.stack,.status-bar,.setting,.message-tools,.card-head,.code-head,.badge{
- display:flex;align-items:center;gap:7px;min-width:0}
-header,.qhead,.meta,.row,.status-bar,.setting,.code-head{justify-content:space-between}
-h1{font-size:16px;font-weight:650;gap:9px;letter-spacing:-.02em}
-h2{font-size:13px;font-weight:650;margin:17px 0 10px}
-small,.badge,.empty,.message-tools{font-size:11.5px;color:var(--soft)}
-header{flex-wrap:wrap}
-.badge:before,.dot{content:"";width:6px;height:6px;background:currentColor;border-radius:50%;display:inline-block}
-.badge.ok:before{color:var(--agy)}
-.stats{display:grid;grid-template-columns:1fr 1fr;margin:15px 0 13px;padding-top:12px;border-top:1px solid var(--line);gap:24px}
-.stats section{display:grid;gap:5px;min-width:0}
-.qhead{font-size:12px;flex-wrap:wrap;gap:2px}
-.qhead strong{font-weight:600}
-.qhead strong:last-child{font:12px var(--mono)}
-.stats small{font-size:11px;line-height:1.4}
-.meter{display:block;height:3px;background:var(--rule);overflow:hidden;border-radius:2px}
-.meter i{display:block;background:var(--ink);height:100%;transform-origin:left;transition:transform 240ms var(--ease)}
-.meter[data-low] i{background:var(--red)}
-button,select,input{font:inherit;font-size:12px;color:inherit;background:var(--surface);border:1px solid var(--line);height:32px;min-width:0;padding:0 9px;border-radius:7px}
-select,button{cursor:pointer}
-button{display:inline-flex;align-items:center;justify-content:center;gap:5px;white-space:nowrap;transition:transform 150ms ease-out,background-color 150ms ease-out,color 150ms ease-out}
-button:active:not(:disabled){transform:scale(.96)}
-:disabled{opacity:.46;cursor:default}
-:focus-visible{outline:2px solid var(--red);outline-offset:2px}
-button svg{flex:none}
-nav{display:grid;grid-template-columns:1fr 1fr;position:relative;border-radius:10px;padding:3px;background:var(--rail);isolation:isolate;margin-bottom:12px}
-nav:before{position:absolute;content:"";inset:3px auto 3px 3px;width:calc(50% - 3px);background:var(--surface);border:1px solid transparent;box-sizing:border-box;box-shadow:0 1px 3px #00000012;border-radius:7px;transition:transform 240ms var(--ease);z-index:-1}
-nav:has(#wakeTab[aria-selected=true]):before{transform:translateX(100%)}
-nav button,.message-tools button,.code-head button,.topic-bar button{border:1px solid transparent;color:var(--soft);background:transparent}
-nav button{height:29px;font-size:12.5px}
-nav button[aria-selected=true]{color:var(--ink);font-weight:600}
-select{width:100%;text-overflow:ellipsis;padding-inline:7px 4px}
-.controls{display:grid;gap:6px;padding-bottom:12px;border-bottom:1px solid var(--line)}
-.topic-bar{gap:5px}
-.topic-bar select,.topic-bar input{flex:1;min-width:0}
-.topic-bar button{flex:none;width:32px;padding:0}
-.topic-bar button.danger,#renameRow button{width:auto;padding:0 7px}
-#topic{font-weight:600}
-#modelRow #effort{flex:0 0 82px;font-family:var(--mono)}
-#model{font-family:var(--mono)}
-button.primary,#applyConfig{color:var(--surface);background:var(--red)}
-button.danger{color:var(--red)}
-#active:not(:empty){margin-top:10px;display:grid;gap:6px}
-.status-bar{font-size:12px;padding:4px 5px 4px 11px;border-radius:7px;background:color-mix(in srgb,var(--codex) 7%,var(--paper));color:var(--codex)}
-.status-bar button{height:25px;font-size:11px;color:var(--ink)}
-.dot{margin-right:8px}
-.message-tools{margin:10px 0 1px;gap:2px}
-#messageCount{margin-right:auto;font-weight:600}
-.message-tools button,.code-head button{font-size:11.5px;padding:0 5px;height:26px}
-#messages{--gutter:21px;display:grid;grid-template-columns:minmax(0,1fr)}
-article{position:relative;padding-left:var(--gutter);--role:var(--codex);min-width:0}
-article[data-author=Antigravity]{--role:var(--agy)}
-article[data-kind=error]{--role:var(--red)}
-article:before,article:after{content:"";position:absolute;pointer-events:none}
-article:before{left:5px;inset-block:0;width:1px;background:var(--rule)}
-article:first-child:before{top:23px}
-article:last-child:before{bottom:calc(100% - 23px)}
-article:after{left:2px;top:20px;width:7px;height:7px;border-radius:50%;background:var(--role);outline:4px solid var(--paper)}
-.live .card-head:before{content:"";position:absolute;left:-19px;top:20px;width:7px;height:7px;border-radius:50%;background:var(--role);z-index:1;animation:beat 2s ease-in-out infinite}
-@keyframes beat{0%,100%{transform:scale(1);opacity:.4}55%{transform:scale(2.6);opacity:.16}}
-article+article .card-toggle{border-top-color:var(--line)}
-.card-toggle{position:relative;display:block;text-align:left;width:100%;height:auto;padding:13px 0;background:transparent;border:1px solid transparent;border-radius:0;white-space:normal}
-.card-head{font-size:11px;line-height:19px;color:var(--soft);font-variant-numeric:tabular-nums;gap:9px;white-space:nowrap}
-.role{font:650 13px/19px "Segoe UI",sans-serif;color:var(--role)}
-.model-tag{flex:1;min-width:0;text-overflow:ellipsis;overflow:hidden;font:11px var(--mono)}
-.arrow{transition:transform 170ms var(--ease)}
-.open .arrow{transform:rotate(180deg);transition-duration:240ms}
-.fold,.summary{display:grid;grid-template-rows:0fr;opacity:0;transition:grid-template-rows 170ms var(--ease),opacity 170ms var(--ease)}
-.open .fold,article:not(.open) .summary{grid-template-rows:1fr;opacity:1;transition-duration:240ms}
-.fold>div,.summary>span{min-height:0;min-width:0;overflow:hidden}
-.preview{text-wrap:balance;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;margin-top:6px;line-height:1.55;font-size:13px}
-.markdown{margin-bottom:16px;line-height:1.55;font-size:13px;user-select:text}
-.markdown>*+*{margin-top:10px}
-.markdown :is(h2,h3,h4){font-size:14px;font-weight:650;line-height:1.55;margin-bottom:0}
-.markdown h2{font-size:16px}
-.markdown>:first-child{margin-top:0}
-.markdown :is(ul,ol){padding-left:20px}
-.markdown li+li{margin-top:4px}
-.markdown p{white-space:pre-wrap}
-.markdown blockquote{border-left:2px solid var(--role);padding:2px 11px;color:var(--soft);white-space:pre-line}
-.markdown code{font:12px/1.55 var(--mono);background:var(--rail);border-radius:3px;padding:1px 4px}
-.code,.table-wrap{border:1px solid var(--line);border-radius:7px;overflow:auto;overscroll-behavior:contain;background:var(--surface)}
-.code-head{padding:2px 6px 2px 12px;font:11px var(--mono);color:var(--soft);border-bottom:1px solid var(--line)}
-.code-head button{font-family:"Segoe UI",sans-serif}
-.swap{position:relative;display:grid}
-.swap svg{grid-area:1/1;transition:opacity 240ms var(--ease),transform 240ms var(--ease),filter 240ms var(--ease)}
-button:not(.copied) .swap svg:last-child,.copied .swap svg:first-child{opacity:0;transform:scale(.65);filter:blur(2px)}
-button.copied{color:var(--agy)}
-pre{font:12px/1.55 var(--mono);padding:11px 12px;overflow:auto;overscroll-behavior:contain;white-space:pre}
-pre code{padding:0!important;background:transparent!important}
-table{border-collapse:collapse;font-size:12px;width:100%;text-align:left}
-th,td{min-width:65px;border-bottom:1px solid var(--line);padding:6px 9px;vertical-align:top}
-th{background:var(--rail);white-space:nowrap}
-tbody tr:last-child td{border:none}
-.setting{padding:11px 0;border-bottom:1px solid var(--line)}
-.setting input[type=checkbox]{width:16px;height:16px;accent-color:var(--ink);cursor:pointer;flex:none}
-.queue,.empty{padding:12px 0}
-.stack,.btns{margin-top:8px;flex-wrap:wrap}
-.qerr,#feedback{font-size:12px;padding:8px;background:var(--rail);border-radius:7px;margin-bottom:9px;white-space:pre-wrap}
-#feedback:empty{display:none}
-@media (hover: hover){
- button:hover:not(:disabled),select:hover:not(:disabled){background-color:var(--rail);color:var(--ink)}
- nav button:hover:not(:disabled),.card-toggle:hover:not(:disabled){background-color:transparent;color:var(--ink)}
- .card-toggle:hover .arrow,#delTopic:hover:not(:disabled){color:var(--red)}
- #applyConfig:hover:not(:disabled),button.primary:hover:not(:disabled){background:color-mix(in srgb,var(--red) 88%,var(--ink));color:var(--surface)}
-}
-@media(max-width:365px){
- body{padding:12px 10px}.card-head{gap:5px;flex-wrap:wrap}.model-tag{flex-basis:72px}
- .stats{gap:14px}.topic-bar{gap:3px}#modelRow #effort{flex-basis:73px}
-}
-@media(forced-colors:active){nav:before,button{border-color:ButtonText}article:before,article:after,.meter i{background:CanvasText}}
-.theme-change *,.theme-change *:before,.theme-change *:after{transition:none!important}
-@media(prefers-reduced-motion:reduce){*,*:before,*:after{transition:none!important;animation:none!important}}
-</style></head><body>
-<header><h1><svg viewBox="0 0 32 32" width="27" height="27" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path d="M2 10H28L21 3"/><path d="M30 22H4L11 29" stroke="var(--red)"/></svg>双 Agent 协作</h1><span class="badge" id="health">连接中</span></header>
-<div class="stats" id="quota"></div>
-<div class="qerr" id="qerr" hidden></div>
-<nav role="tablist">
-  <button id="chatTab" role="tab" aria-selected="true">实时对话</button>
-  <button id="wakeTab" role="tab" aria-selected="false">额度与唤醒</button>
-</nav>
-<div id="feedback" role="status"></div>
+<style>/*__CSS__*/</style></head><body>
+<main class="panel">
+<header class="top"><strong>双 Agent 协作</strong><span class="health" id="health">连接中</span><button id="refresh" class="plain" aria-label="刷新官方额度"></button></header>
+<div id="quota" class="quota"></div><div id="qerr" hidden></div>
+<div class="tabs" role="tablist"><span class="thumb"></span><button id="chatTab" role="tab">实时对话</button><button id="wakeTab" role="tab">额度与唤醒</button></div>
+<div id="feedback" class="notices" role="status"></div>
 <section id="chat">
   <div class="controls">
-  <div class="topic-bar">
-    <select aria-label="任务主题" id="topic"></select>
-    <button id="renameTopic" title="自定义此会话在面板中的显示名称（不改变底层线程绑定）" disabled>改名</button>
-    <button id="delTopic" title="仅删除面板展示记录与线程绑定，不删 Codex/Antigravity 原生历史" disabled>删除</button>
-  </div>
-  <div class="topic-bar" id="renameRow" hidden>
-    <input id="renameInput" type="text" maxlength="80" placeholder="输入自定义名称（留空恢复原 topic）">
-    <button id="saveRename" class="primary">保存</button>
-    <button id="cancelRename">取消</button>
-  </div>
-  <div class="topic-bar" id="modelRow">
-    <select id="model" aria-label="下一轮模型"></select>
-    <select id="effort" aria-label="下一轮思考强度"></select>
-    <button id="applyConfig">应用</button><button id="autoConfig">恢复自动</button><button id="refreshModels" title="同步本机最新 Codex 可用模型列表" aria-label="刷新模型"></button>
-  </div>
+    <div class="topicline"><button id="topic" class="topic" aria-label="任务主题"></button>
+      <button class="plain" id="renameTopic" disabled></button><button class="plain" id="manage" aria-label="管理主题与模型"></button>
+    </div>
+    <div id="renameRow" class="line" hidden><input class="edit" id="renameInput" maxlength="80" placeholder="留空恢复默认名称"><button id="saveRename" class="done">保存</button><button id="cancelRename">取消</button></div>
+    <div class="cfg" id="modelRow"><button class="trigger model" id="model" aria-label="模型"></button>
+      <button class="trigger effort" id="effort" aria-label="思考强度"></button><button class="apply" id="applyConfig" disabled></button></div>
+    <div id="actions" hidden><button id="autoConfig">恢复自动</button><button id="refreshModels">刷新模型目录</button><button id="delTopic" disabled>删除主题</button></div>
   </div>
   <div id="active"></div>
-  <div class="message-tools">
-    <span id="messageCount">0 条消息</span>
+  <div class="tools">
+    <span class="total" id="messageCount">0 条消息</span>
     <button id="expandMessages">全部展开</button>
-    <button id="collapseAll">全部收起</button>
+    <button class="collapse" id="collapseAll">全部收起</button>
   </div>
-  <div id="messages"><div class="empty">加载协作记录中…</div></div>
+  <div id="messages" class="feed"><div class="empty">加载协作记录中…</div></div>
 </section>
-<section id="wake" hidden>
-  <div class="row"><h2>自动唤醒与预热</h2><button id="refresh">刷新官方额度</button></div>
+<section id="wake" class="wake" hidden>
+  <div class="row"><h2>自动唤醒与预热</h2></div>
   <label class="setting"><span>自动侦测 5h 限额并预约原权限续跑</span><input id="auto_detect_5h" type="checkbox"></label>
   <label class="setting"><span>插电且有待续跑/预热任务时保持系统唤醒</span><input id="ac_prevent_sleep" type="checkbox"></label>
   <label class="setting"><span>每日无痕预热（--ephemeral，默认关闭）</span><input id="warmup_enabled" type="checkbox"></label>
@@ -174,7 +33,7 @@ tbody tr:last-child td{border:none}
   <h2>续跑队列</h2>
   <div id="queue"></div>
   <h2>最近 Codex 会话</h2>
-  <select id="recent" aria-label="最近 Codex 会话"></select>
+  <button class="trigger recent" id="recent" aria-label="最近 Codex 会话"></button>
   <div class="stack"><button id="reserve" class="primary">预约重置后续跑</button></div>
 </section>
-<script>/*__BUNDLE__*/</script></body></html>
+</main><script>/*__BUNDLE__*/</script></body></html>

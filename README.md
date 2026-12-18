@@ -1,8 +1,8 @@
 <h1 align="center">Antigravity ↔ Codex Bridge</h1>
 
-<p align="center">Two agents, one review thread. Follow every turn without copying the conversation.</p>
+<p align="center">Two agents. One thread. Review requests, replies and retries in one live sidebar.</p>
 <p align="center">
-  <img alt="bridge 2.1.0" src="https://img.shields.io/badge/bridge-2.1.0-B54730?style=flat-square&amp;labelColor=34363B">
+  <img alt="bridge 2.1.0" src="https://img.shields.io/badge/bridge-2.1.0-35636A?style=flat-square&amp;labelColor=34363B">
   <img alt="platform Windows" src="https://img.shields.io/badge/platform-Windows-5B606A?style=flat-square&amp;labelColor=34363B">
   <img alt="Python 3.11+" src="https://img.shields.io/badge/Python-3.11%2B-5B606A?style=flat-square&amp;labelColor=34363B">
   <img alt="license MIT" src="https://img.shields.io/badge/license-MIT-5B606A?style=flat-square&amp;labelColor=34363B">
@@ -11,9 +11,9 @@
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/hero-architecture-dark.svg">
-    <source media="(prefers-color-scheme: light)" srcset="docs/images/hero-architecture-light.svg">
-    <img src="docs/images/hero-architecture-light.svg" width="100%" alt="Local MCP bridge connecting Antigravity and Codex">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/hero-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="docs/images/hero-light.png">
+    <img src="docs/images/hero-light.png" width="100%" alt="Local MCP bridge connecting Antigravity and Codex">
   </picture>
 </p>
 
@@ -40,13 +40,21 @@ Restart both hosts. Ask Antigravity to **open the live bridge panel** and try th
 
 In Codex, try “Ask Antigravity to read the test plan and identify one missing acceptance criterion. Use read-only access.” Real requests can consume quota.
 
+## Change models mid-thread
+
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/sidebar-showcase-dark.png">
-    <source media="(prefers-color-scheme: light)" srcset="docs/images/sidebar-showcase-light.png">
-    <img src="docs/images/sidebar-showcase-light.png" width="424" alt="Live sidebar with illustrative review data">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/sidebar-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="docs/images/sidebar-light.png">
+    <img src="docs/images/sidebar-light.png" width="44%" alt="Live sidebar with illustrative review data">
   </picture>
+  <img src="docs/images/demo-interaction.gif" width="46%" alt="Switch effort, save and copy a streaming reply">
 </p>
+
+Search topics and models with the keyboard. Select a supported effort and press ✓ to pin it for the next turn. Previous replies keep their original labels.
+
+<p align="center"><img src="docs/images/popovers-dark.png" width="100%" alt="Topic search, model catalog and six effort levels"></p>
+
 
 The native panel uses Simplified Chinese. The example shows a fictional review. Both agents default to read-only.
 
@@ -64,9 +72,21 @@ Thread reuse can help provider caching. No cache hit rate or cost reduction is g
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/workflow-lifecycle-dark.svg">
-    <source media="(prefers-color-scheme: light)" srcset="docs/images/workflow-lifecycle-light.svg">
-    <img src="docs/images/workflow-lifecycle-light.svg" width="100%" alt="Handoff, idle timeout and optional recovery">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/architecture-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="docs/images/architecture-light.png">
+    <img src="docs/images/architecture-light.png" width="100%" alt="Separate sessions and local storage">
+  </picture>
+</p>
+
+## What happens after two minutes
+
+The timeline assumes immediate dispatch. For queued jobs, the 120-second caller wait can begin before the worker starts its idle and wall clocks.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/lifecycle-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="docs/images/lifecycle-light.png">
+    <img src="docs/images/lifecycle-light.png" width="100%" alt="Handoff, idle timeout and optional recovery">
   </picture>
 </p>
 
@@ -135,3 +155,17 @@ python -m unittest discover -s tests -v
 ```
 
 The suite includes a real 120-second wait with a simulated backend. [MIT](LICENSE) · [Bundled dependency notices](ui/THIRD_PARTY_NOTICES.txt)
+
+<details>
+<summary>Build and browser checks</summary>
+
+Run in ui/. Browser checks also require Playwright with Chromium or CHROME_PATH pointing to Chrome. A simulated MCP host supplies fictional data.
+
+```powershell
+npm ci --ignore-scripts
+node build.mjs --site
+node regression.mjs
+node site/check.mjs
+```
+
+</details>
