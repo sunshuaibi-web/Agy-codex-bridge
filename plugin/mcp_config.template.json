@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "codex-bridge": {
+      "command": "<PYTHON>",
+      "args": ["-B", "-X", "utf8", "-u", "<BRIDGE_MCP>", "--mode", "codex"],
+      "env": {"PYTHONUTF8": "1"}
+    }
+  }
+}

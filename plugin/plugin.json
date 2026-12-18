@@ -1,0 +1,7 @@
+{
+  "name": "codex-bridge",
+  "displayName": "Antigravity ↔ Codex Bridge",
+  "version": "2.1.0",
+  "description": "Bidirectional local MCP collaboration with persistent topics, explicit permissions and a live panel.",
+  "suggestedPrompts": ["Open the live collaboration panel", "Review this change with Codex in read-only mode"]
+}
