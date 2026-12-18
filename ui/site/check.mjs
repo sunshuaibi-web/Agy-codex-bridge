@@ -38,9 +38,14 @@ try {
             ].every((x) => x.scrollWidth <= x.clientWidth + 1),
         ),
       );
-      await p.click(".play");
-      await p.waitForSelector(".step[aria-checked=true]");
-      await p.keyboard.press("Escape");
+      for (const tab of ["#chatTab", "#wakeTab"]) {
+        await p.click(tab);
+        await p.click(".play");
+        await p.waitForSelector(".panel .effort-menu.shown .step[aria-checked=true]");
+        assert(await p.isVisible("#chat"));
+        await p.keyboard.press("Escape");
+        assert.equal(await p.evaluate(() => document.activeElement.id), "effort");
+      }
       for (const n of await p.locator(".network button").all()) {
         await n.click();
         assert.equal(await n.getAttribute("aria-pressed"), "true");

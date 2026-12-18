@@ -196,8 +196,11 @@ if (scene === "pages-hero") {
         "play",
         "Try the demo",
         () => {
-          panels[0].root.scrollIntoView({ block: "nearest" });
-          panels[0].effort.click();
+          const { root, effort } = panels[0];
+          root.querySelector("#chatTab").click();
+          root.scrollIntoView({ block: "nearest" });
+          effort.scrollIntoView({ block: "nearest" });
+          effort.click();
         },
         "Try the demo",
         ic("ArrowRight", 16),

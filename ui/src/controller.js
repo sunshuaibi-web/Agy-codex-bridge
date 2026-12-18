@@ -99,7 +99,7 @@ export function mount(
     const next = items.some(([v]) => v === selected)
       ? selected
       : id === "recent"
-        ? items[0]?.[0]
+        ? ""
         : selected;
     anchor.disabled = !items.length || !items[0][0] || items[0][0] === "-1";
     if (
@@ -117,7 +117,7 @@ export function mount(
     const caption = text
       ? text.display_name || text.topic
       : id === "recent"
-        ? items.find((x) => x[0] === next)?.[1]
+        ? items.find((x) => x[0] === next)?.[1] ?? t("请重新选择会话", "Select a thread")
         : next || items[0]?.[1] || "默认";
     anchor.replaceChildren(
       id === "effort"
@@ -167,6 +167,11 @@ export function mount(
     menu.setAttribute("role", "dialog");
     menu.setAttribute("aria-label", type);
     function choose(id, finish = true) {
+      if (!anchor.items.some(([key]) => key === id)) {
+        close(true);
+        notify(t("列表已更新，请重新选择。", "List updated. Please choose again."));
+        return;
+      }
       if (finish) close(true);
       options(anchor, anchor.items, id);
       anchor.onchange?.({ target: anchor });
@@ -270,12 +275,11 @@ export function mount(
       group.setAttribute("role", "listbox");
       filter.setAttribute("aria-label", filter.placeholder);
       menu.append(div("finder", ic("Search"), filter, el("kbd", "Esc")), group);
-      anchor.items.forEach(([id, title], i) => {
-        const x = mod
-          ? snapshot.models.models[i]
-          : recent
-            ? snapshot.recent[i]
-            : snapshot.topics[i];
+      const rows = mod ? snapshot.models.models : recent ? snapshot.recent : snapshot.topics;
+      const byId = new Map(rows.map((row) => [String(row.id), row]));
+      anchor.items.forEach(([id, title]) => {
+        const x = byId.get(String(id));
+        if (!x) return;
         const name = mod
           ? title
           : x.display_name || x.topic || x.title || "未命名会话";
@@ -309,11 +313,9 @@ export function mount(
       };
     }
     root.append(menu);
-    menu.style.width =
-      Math.min(
-        root.clientWidth - 24,
-        type === "manage" ? 175 : type === "effort" ? 370 : 336,
-      ) + "px";
+    // The host can resize its sidebar without closing the menu.
+    menu.style.maxWidth = "calc(100% - 24px)";
+    menu.style.width = (type === "manage" ? 175 : type === "effort" ? 370 : 336) + "px";
     const position = async () => {
       const bound = { padding: 10, boundary: root };
       const p = await computePosition(anchor, menu, {
@@ -471,21 +473,23 @@ export function mount(
   function renderConfig(data) {
     const list = data.models?.models || [];
     const current = data.topics.find((t) => String(t.id) === topic);
-    if (!draft && !["model", "effort"].includes(active?.id)) {
-      options(
-        $("model"),
-        list.length
-          ? list.map((m) => [m.id, m.displayName || m.id])
-          : [["", "加载模型目录…"]],
-        list.length ? current?.effective_model : "",
-      );
-      renderEffort(current?.effective_effort);
-    }
+    const editing = draft || ["model", "effort"].includes(active?.id);
+    options(
+      $("model"),
+      list.length
+        ? list.map((m) => [m.id, m.displayName || m.id])
+        : [["", "加载模型目录…"]],
+      editing ? $("model").value : list.length ? current?.effective_model : "",
+    );
+    if (!editing) renderEffort(current?.effective_effort);
     const target = list.find((x) => x.id === $("model").value);
     const dirty =
       draft &&
       (current?.effective_model !== $("model").value ||
         current?.effective_effort !== $("effort").value);
+    if (editing) {
+      $("effort").items = (target?.supportedReasoningEfforts || []).map((x) => [x, x]);
+    }
     if (!dirty && current) draft = false;
     $("applyConfig").disabled =
       saving ||
@@ -566,6 +570,7 @@ export function mount(
   $("refreshModels").onclick = async () => {
     if (saving || !snapshot) return;
     saving = true;
+    const gen = generation;
     $("refreshModels").disabled = true;
     notify("正在同步最新 Codex 模型目录…");
     try {
@@ -574,6 +579,7 @@ export function mount(
         action: "refresh_models",
         payload,
       });
+      if (gen !== generation) return;
       const names = r.models || [];
       notify(
         names.length
@@ -581,7 +587,7 @@ export function mount(
           : "未获取到可用模型",
       );
     } catch (e) {
-      notify(e.message);
+      if (gen === generation) notify(e.message);
     } finally {
       saving = false;
       if (String(snapshot.conversation) === topic) renderConfig(snapshot);
@@ -722,6 +728,7 @@ export function mount(
     const copy = button("", async () => {
       let ok = false;
       try {
+        copy.classList.add("copying");
         await navigator.clipboard.writeText(source);
         ok = true;
       } catch {
@@ -735,6 +742,7 @@ export function mount(
         } catch {}
         if (ok) selection.removeAllRanges();
       }
+      copy.classList.remove("copying");
       copy.classList.toggle("copied", ok);
       label.textContent = ok ? t("已复制", "Copied") : "已选中，请复制";
       clearTimeout(timer);
@@ -871,7 +879,7 @@ export function mount(
           fresh.querySelector(".lang>span").textContent
       )
         continue;
-      if (old.querySelector(".copied")) {
+      if (old.querySelector(".copying,.copied")) {
         old.refreshAfterCopy = true;
         continue;
       }
@@ -893,7 +901,7 @@ export function mount(
     const selection = getSelection();
     const reading =
       !selection.isCollapsed && selection.containsNode(card.node, true);
-    const copying = !!card.node.querySelector(".copied");
+    const copying = !!card.node.querySelector(".copying,.copied");
     card.deferred = reading || copying;
     const open =
       card.manual ??
@@ -1128,13 +1136,17 @@ export function mount(
     $("renameTopic").disabled = !topic;
     $("delTopic").disabled = !topic || hasActiveJob;
 
+    const selection = getSelection();
+    const interacting =
+      popup || draft || saving || busy || !$("renameRow").hidden ||
+      !$("wake").hidden ||
+      (!selection.isCollapsed && selection.containsNode($("messages"), true)) ||
+      $("messages").querySelector(".copying,.copied");
     // If panel was bound to an Antigravity window ID, lock onto its matching conversation as soon as it exists.
     if (
       windowId &&
       !manualPicked &&
-      $("renameRow").hidden &&
-      !draft &&
-      !popup
+      !interacting
     ) {
       const matched = data.topics.find(
         (t) => String(t.agy_conversation_id || "").toLowerCase() === windowId,
@@ -1147,9 +1159,7 @@ export function mount(
 
     // Auto-follow when a brand-new active job starts on another conversation (unless panel is pinned to a window or user is editing).
     if (
-      !popup &&
-      !draft &&
-      $("renameRow").hidden &&
+      !interacting &&
       data.active_job_id &&
       data.active_job_id !== lastActiveJobId
     ) {
@@ -1159,10 +1169,7 @@ export function mount(
       if (
         !windowId &&
         targetConv &&
-        targetConv !== topic &&
-        $("renameRow").hidden &&
-        !draft &&
-        !popup
+        targetConv !== topic
       ) {
         switchTopic(targetConv, false);
         notify("检测到新活跃协作任务，已自动切换至对应会话");
@@ -1243,8 +1250,13 @@ export function mount(
     const recentItems = data.recent.length
       ? data.recent.map((t) => [t.id, `${t.title || "未命名会话"} · ${t.cwd}`])
       : [["", "暂无最近 Codex 会话"]];
-    options($("recent"), recentItems, $("recent").value || recentItems[0]?.[0]);
-    $("reserve").disabled = !data.recent.length;
+    // Never silently redirect a reservation to a different thread.
+    const recent = $("recent");
+    if (recent.value && !data.recent.some((r) => r.id === recent.value))
+      recent.dataset.reselect = "true";
+    const selected = recent.dataset.reselect ? "" : recent.value || recentItems[0][0];
+    options(recent, recentItems, selected);
+    $("reserve").disabled = !data.recent.length || !recent.value;
 
     const signature = JSON.stringify(data.wakeups);
     if ($("queue").dataset.signature === signature) return;
@@ -1333,7 +1345,7 @@ export function mount(
           : "已恢复默认 topic 名称",
       );
     } catch (e) {
-      notify(e.message);
+      if (gen === generation) notify(e.message);
     } finally {
       busy = false;
       $("saveRename").disabled = false;
@@ -1369,7 +1381,7 @@ export function mount(
       resetTopicView();
       notify("已删除该对话条目");
     } catch (e) {
-      notify(e.message);
+      if (gen === generation) notify(e.message);
     } finally {
       busy = false;
     }
@@ -1390,6 +1402,10 @@ export function mount(
   $("refresh").onclick = () => {
     force = true;
     notify("正在刷新官方额度…");
+  };
+  $("recent").onchange = () => {
+    delete $("recent").dataset.reselect;
+    $("reserve").disabled = !$("recent").value;
   };
   $("reserve").onclick = () => {
     $("recent").value && action("reserve", { thread_id: $("recent").value });
