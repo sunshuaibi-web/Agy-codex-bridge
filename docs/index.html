@@ -1,0 +1,313 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="description" content="Explore the local MCP bridge for Antigravity and Codex. Trace a request and try the conversation panel offline.">
+<title>Agy Bridge · Antigravity ↔ Codex</title>
+<style>
+:root{
+ color-scheme:light dark;
+ --paper:light-dark(#F7F6F2,#111215);--surface:light-dark(#fff,#181A1F);--rail:light-dark(#EFECE6,#20232A);
+ --ink:light-dark(#16181D,#ECEEF2);--soft:light-dark(#5B606A,#969CA8);--line:light-dark(rgba(22,24,29,.09),rgba(255,255,255,.09));
+ --rule:color-mix(in srgb,var(--ink) 21%,transparent);
+ --red:light-dark(#C84B31,#E36D54);--agy:light-dark(#1F6E58,#47A889);--codex:light-dark(#35537A,#7DA3D6);
+ --ease:cubic-bezier(.2,0,0,1);--mono:"Cascadia Mono",Consolas,monospace;
+ font:16px/1.55 "Segoe UI",Arial,sans-serif;font-variant-numeric:tabular-nums;
+ color:var(--ink);background:var(--paper);scroll-padding:20px;overscroll-behavior:contain
+}
+*{box-sizing:border-box}
+body{max-width:1200px;width:89%;margin:auto}
+h1,h2,h3,p,pre,figure,blockquote{margin:0}
+svg{display:block;flex:none}
+button,a{font:inherit;color:inherit;cursor:pointer;text-decoration:none;transition:transform 150ms ease-out,background-color 150ms ease-out,color 150ms ease-out}
+button{border:1px solid transparent;padding:0;background:transparent}
+button:active:not(:disabled),a:active{transform:scale(.96)}
+:focus-visible{outline:2px solid var(--red);outline-offset:3px}
+header,nav,.brand,.actions,.action,.tagline,.caption,.tools,.file,.copy,.row,footer,.controls,.key{display:flex;align-items:center}
+header,.caption,.tools,.file,footer{justify-content:space-between}
+header{height:74px;border-bottom:1px solid var(--rule)}
+.brand{gap:11px;font-weight:650;font-size:17px;letter-spacing:-.035em}
+nav{gap:30px;font-size:14px}
+#theme{border-radius:50%;width:34px;height:34px;display:grid;place-items:center;border-color:var(--rule)}
+:root[data-theme=light] .sun,:root[data-theme=dark] .moon{display:none}
+.hero{padding:47px 0 44px}
+.tagline,.eyebrow,.index,.key,.file,.count,footer{font:12px/1.4 var(--mono);color:var(--soft);letter-spacing:.06em}
+.tagline,.eyebrow,.index,.key{text-transform:uppercase}
+.tagline{gap:13px}
+.tagline:before{content:"";width:26px;height:2px;background:var(--red)}
+h1,h2,h3{font-family:Georgia,"Times New Roman",serif;font-weight:400;text-wrap:balance}
+h1{display:flex;align-items:center;font-size:clamp(62px,7.7vw,104px);line-height:1.1;letter-spacing:-.048em;gap:.32em;margin:16px 0 26px}
+h1 svg{width:1.08em;height:.74em;color:var(--red)}
+h1 i{font-weight:400}
+.row{justify-content:space-between;gap:28px}
+.row p{max-width:630px;font-size:clamp(17px,1.48vw,21px);line-height:1.48;letter-spacing:-.017em;text-wrap:pretty}
+.actions{gap:12px;flex:none}
+.action{justify-content:center;gap:10px;font-weight:600;font-size:14px;border:1px solid var(--rule);height:44px;padding:0 17px;border-radius:7px}
+.primary{background:var(--ink);color:var(--paper);border-color:transparent}
+.caption{padding:14px 0;border-block:1px solid var(--rule);gap:10px}
+.caption h2{font:600 16px "Segoe UI",sans-serif;letter-spacing:-.02em}
+.index{color:var(--red);margin-right:15px;font-weight:600}
+.key{gap:8px;font-size:11px}
+.diagram{display:grid;grid-template-columns:minmax(0,2.28fr) minmax(286px,1fr);margin:24px 0 53px}
+.canvas{background-image:radial-gradient(var(--line) .8px,transparent .85px);background-size:16px 16px;background-position:center;position:relative;min-height:290px}
+.canvas:before,.canvas:after{pointer-events:none;content:"";position:absolute;inset:0;background:linear-gradient(currentColor,currentColor) left top/12px 1px no-repeat,linear-gradient(currentColor,currentColor) left top/1px 12px no-repeat,linear-gradient(currentColor,currentColor) right bottom/12px 1px no-repeat,linear-gradient(currentColor,currentColor) right bottom/1px 12px no-repeat;color:var(--rule)}
+.canvas:after{transform:scaleX(-1)}
+.wires{width:100%;height:100%;position:absolute;inset:0;overflow:visible}
+.wires path{fill:none;stroke:var(--rule);stroke-width:1.5;vector-effect:non-scaling-stroke;transition:stroke 240ms var(--ease)}
+.wires .on{stroke:var(--red)}
+.node{position:absolute;display:flex;align-items:center;justify-content:center;gap:9px;background:var(--surface);font-size:14px;font-weight:600;border-radius:7px;border:1px solid var(--rule);height:44px;width:24%;margin-left:-12%;margin-top:-22px;letter-spacing:-.02em}
+.node svg{color:var(--soft)}
+.node[aria-pressed=true]{background:var(--ink);border-color:transparent;color:var(--paper)}
+.node[aria-pressed=true] svg{color:var(--paper)}
+.node[aria-pressed=true]:after{content:"";position:absolute;width:6px;height:6px;background:var(--red);border-radius:50%;right:7px;top:7px}
+#agy,#codex,#core{top:50%;height:76px;margin-top:-38px;flex-direction:column;gap:5px}
+#agy{left:16%}#core,#watch,#wake{left:50%}#codex{left:84%}
+#agy[aria-pressed=false] svg{color:var(--agy)}#codex[aria-pressed=false] svg{color:var(--codex)}
+#watch{top:14%}#wake{top:86%}
+.notes{padding:17px 0 0 32px;margin-left:32px;border-left:1px solid var(--rule)}
+.notes h3{font-size:31px;letter-spacing:-.04em;line-height:1.12;margin:17px 0 13px}
+.notes p,.intro p{font-size:15px;line-height:1.6;color:var(--soft);text-wrap:pretty}
+.notes code{display:block;font:13px/1.5 var(--mono);margin-top:20px;border-top:1px solid var(--line);padding-top:12px}
+.reveal{animation:in 240ms var(--ease)}
+@keyframes in{from{opacity:.2;transform:translateY(5px)}to{opacity:1;transform:translateY(0)}}
+.section{border-top:1px solid var(--rule);padding:52px 0 64px;display:grid;grid-template-columns:37% minmax(0,1fr);gap:8%}
+.intro h2{font-size:clamp(35px,3.8vw,56px);line-height:1.05;letter-spacing:-.05em;margin:18px 0}
+.intro p{max-width:38ch;font-size:16px}
+.sandbox{min-width:0}
+.tools{font-size:13px;color:var(--soft);padding-bottom:10px}
+.controls{gap:14px}
+.controls button{padding:4px}
+.entry{padding:0 0 0 24px;position:relative;--role:var(--agy)}
+.entry:nth-child(odd){--role:var(--codex)}
+.entry:before,.entry:after{content:"";position:absolute}
+.entry:before{inset-block:0;left:4px;background:var(--rule);width:1px}
+.tools+.entry:before{top:26px}
+.entry:last-child:before{bottom:calc(100% - 26px)}
+.entry:after{left:1px;top:23px;width:7px;height:7px;background:var(--role);border-radius:50%;outline:4px solid var(--paper)}
+.toggle{display:block;width:100%;text-align:left;padding:14px 0;font-size:15px;border-top:1px solid var(--line)}
+.toggle b{color:var(--role)}
+.toggle .row{gap:14px;font-size:14px}
+.toggle .count{margin-left:auto;letter-spacing:0}
+.toggle svg{transition:transform 170ms var(--ease)}
+.toggle[aria-expanded=true] svg{transform:rotate(180deg);transition-duration:240ms}
+.detail,.summary{display:grid;grid-template-rows:0fr;opacity:0;transition:grid-template-rows 170ms var(--ease),opacity 170ms var(--ease)}
+.detail>div,.summary>span{min-height:0;min-width:0;overflow:hidden}
+.toggle[aria-expanded=true]+.detail,.toggle[aria-expanded=false] .summary{grid-template-rows:1fr;opacity:1;transition-duration:240ms}
+.summary>span>span{margin-top:6px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.detail p{margin-bottom:14px;font-size:15px}
+.snippet{background:var(--surface);border:1px solid var(--line);border-radius:7px;overflow:hidden;margin:0 0 12px}
+.file{padding:6px 14px;border-bottom:1px solid var(--line);height:40px;letter-spacing:0}
+.copy{gap:6px;min-height:30px}
+.swap{display:grid}
+.swap svg{grid-area:1/1;transition:opacity 240ms var(--ease),transform 240ms var(--ease),filter 240ms var(--ease)}
+button:not(.copied) .swap svg:last-child,.copied .swap svg:first-child{opacity:0;transform:scale(.65);filter:blur(2px)}
+pre{padding:16px 15px;overflow:auto;overscroll-behavior:contain;font:13px/1.65 var(--mono);tab-size:2}
+#install pre{white-space:pre-wrap;overflow-wrap:anywhere;min-height:136px}
+#install .snippet{margin:0}
+#install small{display:block;margin-top:14px;color:var(--soft);font-size:13px}
+.tabs{display:flex;background:var(--rail);border-radius:10px;padding:3px;position:relative;isolation:isolate;margin-bottom:14px}
+.tabs:before{content:"";position:absolute;width:calc((100% - 6px)/3);top:3px;bottom:3px;background:var(--surface);border-radius:7px;border:1px solid transparent;box-sizing:border-box;transform:translateX(var(--offset,0));transition:transform 240ms var(--ease);z-index:-1}
+.tabs button{height:34px;font-size:14px;flex:1;color:var(--soft)}
+.tabs [aria-selected=true]{color:var(--ink);font-weight:600}
+footer{padding:22px 0 32px;border-top:1px solid var(--rule);gap:15px;flex-wrap:wrap;letter-spacing:0}
+@media(hover: hover){
+ a:hover,button:hover{color:var(--red)}
+ .primary:hover{color:var(--paper);background:var(--red)}
+ .node:hover{border-color:var(--red)}
+}
+@media(max-width:1000px){
+ .row:not(.toggle .row){align-items:flex-start;flex-direction:column;gap:22px}
+ .diagram{grid-template-columns:1fr}
+ .notes{padding:18px 0 0;margin:14px 0 0;border:0;min-height:220px}
+ .notes h3{margin:10px 0}
+ .section{grid-template-columns:34% minmax(0,1fr);gap:5%}
+}
+@media(max-width:720px){
+ body{width:90%}header{height:60px}.brand{font-size:16px}nav{gap:13px;font-size:13px}nav a:first-child{display:none}
+ .hero{padding:35px 0 30px}h1{font-size:clamp(29px,10.1vw,65px);margin:16px 0 20px;gap:.24em}
+ .tagline,.key,.eyebrow,.index{font-size:10.5px}.key{letter-spacing:0}.index{margin-right:9px}
+ .row p{font-size:16px}.action{height:41px;font-size:13px;padding:0 12px}
+ .caption h2{font-size:14px}.diagram{margin:15px 0 24px}.canvas{min-height:261px}
+ .node{width:30%;margin-left:-15%;font-size:12px}
+ #watch,#wake{width:46%;margin-left:-23%}
+ #codex{line-height:1.15;text-wrap:balance}
+ .section{display:block;padding:32px 0}.intro{margin-bottom:24px}
+ .intro h2{font-size:38px;margin:12px 0}.intro p{font-size:15px}
+ .tabs button{font-size:12px}pre{font-size:12px}.notes{min-height:245px}
+}
+@media(max-width:380px){nav a:nth-child(2){display:none}.actions{gap:8px}.action{padding:0 9px;font-size:12px}.key{display:none}.toggle .count{font-size:10px}}
+@media(forced-colors:active){button,.tabs:before{border-color:ButtonText}.wires path{stroke:CanvasText}.wires .on{stroke:Highlight}}
+.freeze *,.freeze *:before{transition:none!important}
+@media(prefers-reduced-motion:reduce){*,*:before,*:after{animation:none!important;transition:none!important}}
+</style></head><body id="top">
+<header>
+<a class="brand" href="#top"><svg viewBox="0 0 32 32" width="27" height="27" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path d="M2 10H28L21 3"/><path d="M30 22H4L11 29" stroke="var(--red)"/></svg>Agy Bridge</a>
+<nav aria-label="Sections"><a href="#system">Architecture</a><a href="#demo">Playground</a><a href="#install">Install</a>
+<button id="theme" aria-label="Switch theme" title="Switch theme"><span class="moon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" aria-hidden="true"><path d="M21 13a9 9 0 1 1-10-10 8 8 0 0 0 10 10Z"/></svg></span><span class="sun"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" aria-hidden="true"><path d="M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg></span></button></nav>
+</header>
+<main>
+<div class="hero">
+<div class="tagline">Local MCP bridge &nbsp; / &nbsp; Windows &nbsp; / &nbsp; v2.1.0</div>
+<h1>Antigravity <svg role="img" aria-label="to and from" viewBox="0 0 108 74" fill="none" stroke="currentColor" stroke-width="5"><path d="M3 25H100L79 4M105 49H8L29 70"/></svg> <i>Codex</i></h1>
+<div class="row"><p>Ask either agent for a second opinion. Keep the thread, inspect each turn and pick up where the work stopped.</p>
+<div class="actions"><button class="action primary" data-source="quick"><span class="swap"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" aria-hidden="true"><path d="M9 9h11v12H9zM4 16V3h12"/></svg><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" aria-hidden="true"><path d="M4 12l5 5L20 6"/></svg></span><span aria-live="polite">Copy install command</span></button><a class="action" href="https://github.com/sunshuaibi-web/Agy-codex-bridge">GitHub <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" aria-hidden="true"><path d="M5 19L19 5M5 5h14v14"/></svg></a></div></div>
+</div>
+<section id="system">
+<div class="caption"><h2><span class="index">01</span>System architecture</h2><span class="key"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" aria-hidden="true"><path d="M5 3l4 17 3-6 6 6 2-2-6-6 6-3z"/></svg>Select a node</span></div>
+<div class="diagram">
+<div class="canvas">
+<svg class="wires" viewBox="0 0 700 300" preserveAspectRatio="none" aria-hidden="true">
+<path data-link="agy core" d="M112 143H350M112 157H350"/>
+<path data-link="core codex" d="M350 143H588M350 157H588"/>
+<path data-link="watch core" d="M350 42V150"/>
+<path data-link="wake core" d="M350 150V258"/>
+<path data-link="watch codex" d="M350 42H588V150" stroke-dasharray="4 5"/>
+<path data-link="wake codex" d="M350 258H588V150" stroke-dasharray="4 5"/>
+</svg>
+<button id="agy" class="node" aria-pressed="false" aria-controls="note"><svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" aria-hidden="true"><path d="M3 20L12 4l9 16m-14-3h10"/></svg>Antigravity</button>
+<button id="core" class="node" aria-pressed="true" aria-controls="note"><svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" aria-hidden="true"><path d="M2 7l10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5"/></svg>MCP Bridge</button>
+<button id="codex" class="node" aria-pressed="false" aria-controls="note"><svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" aria-hidden="true"><path d="M4 5l7 7-7 7m8 0h9"/></svg>Codex app-server</button>
+<button id="watch" class="node" aria-pressed="false" aria-controls="note"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" aria-hidden="true"><path d="M1 12h6l3-9 4 18 3-9h6"/></svg>Idle Watchdog</button>
+<button id="wake" class="node" aria-pressed="false" aria-controls="note"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" aria-hidden="true"><path d="M3 10a9 9 0 1 1 2 8M3 4v6h6M12 7v5l4 2"/></svg>5h Wakeup</button>
+</div>
+<div class="notes" id="note" aria-live="polite"><div class="eyebrow"></div><h3></h3><p></p><code></code></div>
+</div>
+</section>
+<section class="section" id="demo">
+<div class="intro"><div class="eyebrow"><span class="index">02</span>Panel playground</div><h2>Follow the<br><i>conversation.</i></h2><p>Open a turn to read the reasoning behind a review. Copy the proposed test or collapse the thread. This example runs entirely in your browser.</p></div>
+<div class="sandbox"><div class="tools"><span class="count">4 messages</span><div class="controls"><button id="show">Expand all</button><button id="hide">Collapse all</button></div></div>
+<article class="entry">
+<button class="toggle" aria-expanded="false" aria-controls="msg0"><span class="row"><b>Antigravity</b><span class="count">Review · 01</span><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></span>
+<span class="summary"><span><span>Could a retry submit the same job twice? Check the failure case before changing the code.</span></span></span></button>
+<div class="detail" id="msg0" inert><div><p>Review what happens when the server accepts a job but the client never receives its receipt. Keep the review read-only.</p></div></div></article>
+<article class="entry">
+<button class="toggle" aria-expanded="false" aria-controls="msg1"><span class="row"><b>Codex</b><span class="count">Review · 02</span><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></span>
+<span class="summary"><span><span>The first write survives a lost receipt. A second request with a fresh key creates another job.</span></span></span></button>
+<div class="detail" id="msg1" inert><div><p>The server can commit a write before the connection drops. If the client generates a new key for the retry, the server has no way to match the two requests. Reuse the original request ID.</p></div></div></article>
+<article class="entry">
+<button class="toggle" aria-expanded="false" aria-controls="msg2"><span class="row"><b>Antigravity</b><span class="count">Test design · 03</span><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></span>
+<span class="summary"><span><span>Show me a regression test for that case. Include a control with a different key.</span></span></span></button>
+<div class="detail" id="msg2" inert><div><p>Use a simulated transport. I want to see the expected task count after the failed delivery, after the retry and after a distinct request.</p></div></div></article>
+<article class="entry">
+<button class="toggle" aria-expanded="true" aria-controls="msg3"><span class="row"><b>Codex</b><span class="count">Test design · 04</span><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></span>
+<span class="summary"><span><span>Retry with the same key, then check that a separate request still creates a new job.</span></span></span></button>
+<div class="detail" id="msg3" ><div><p>Drop the first receipt after the write. Retrying with the same key should return the original job.</p><div class="snippet"><div class="file"><span>Python · test sketch</span><button class="copy" data-source="sample"><span class="swap"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" aria-hidden="true"><path d="M9 9h11v12H9zM4 16V3h12"/></svg><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" aria-hidden="true"><path d="M4 12l5 5L20 6"/></svg></span><span aria-live="polite">Copy</span></button></div><pre id="sample">with lost_receipt():
+    submit("review-01")
+retry = submit("review-01")
+assert queue.count() == 1
+
+submit("review-02")
+assert queue.count() == 2</pre></div></div></div></article>
+</div></section>
+<section class="section" id="install">
+<div class="intro"><div class="eyebrow"><span class="index">03</span>Installation</div><h2>Start <i>read-only.</i></h2><p>Sign in to both desktop clients. Use Git, Python 3.11 or newer and make sure the Codex and agy executables are available. The panel comes prebuilt.</p></div>
+<div><div class="tabs" role="tablist" aria-label="Install method"><button role="tab" id="method0" aria-controls="instructions" aria-selected="true">PowerShell</button><button role="tab" id="method1" aria-controls="instructions" aria-selected="false">Ask an agent</button><button role="tab" id="method2" aria-controls="instructions" aria-selected="false">Manual</button></div>
+<div id="instructions" role="tabpanel"><div class="snippet"><div class="file"><span>PowerShell</span><button class="copy" data-source="setup"><span class="swap"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" aria-hidden="true"><path d="M9 9h11v12H9zM4 16V3h12"/></svg><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" aria-hidden="true"><path d="M4 12l5 5L20 6"/></svg></span><span aria-live="polite">Copy</span></button></div><pre id="setup"></pre></div></div>
+<small>Restart both clients after installation. The bridge stores sessions locally. Model requests still go to each provider.</small></div>
+</section></main>
+<footer><a href="https://github.com/sunshuaibi-web/Agy-codex-bridge">Agy Bridge &nbsp; / &nbsp; MIT</a><a href="https://github.com/sunshuaibi-web/Agy-codex-bridge/blob/main/README.zh-CN.md">简体中文文档 ↗</a><a href="#top">Back to top ↑</a></footer>
+<pre hidden id="quick">$ErrorActionPreference = 'Stop'
+git clone https://github.com/sunshuaibi-web/Agy-codex-bridge.git
+if ($LASTEXITCODE) { throw "Clone failed" }
+Set-Location Agy-codex-bridge
+.\install.ps1 -DryRun
+.\install.ps1
+python doctor.py</pre>
+<script>
+const $=id=>document.getElementById(id);
+const root=document.documentElement;
+function theme(dark){
+  root.classList.add('freeze');
+  root.dataset.theme=dark?'dark':'light';
+  root.style.colorScheme=root.dataset.theme;
+  $('theme').setAttribute('aria-pressed',String(dark));
+  requestAnimationFrame(()=>requestAnimationFrame(()=>root.classList.remove('freeze')));
+}
+theme(matchMedia('(prefers-color-scheme: dark)').matches);
+$('theme').onclick=()=>theme(root.dataset.theme!=='dark');
+
+const notes={
+ agy:['Client / Antigravity','Ask Codex to review a file, then follow up in the same topic. A window ID helps reconnect the same task when the topic wording changes.','ask_codex · read-only'],
+ core:['Transport / Local','The bridge pairs a project directory with a topic, routes requests in both directions and stores each turn in SQLite. After 120 seconds, a job ID lets you follow the work in the background.','stdio  /  JSON-RPC  /  SQLite'],
+ codex:['Client / Codex','A persistent app-server resumes the selected thread. Pin a model and effort for the next turn, or override them for one review. Codex can also request a review through the agy CLI.','thread/resume  →  turn/start'],
+ watch:['Timing / Turn','Activity renews the idle timer. A silent turn can time out after five minutes. The separate one-hour safety cap still applies. If interrupted, public text already received is retained.','300 s idle  /  3,600 s limit'],
+ wake:['Recovery / Optional','When enabled, the daemon checks for a verified quota reset, later work and changes in access. An uncertain history blocks automatic resumption.','5h window  /  off by default']
+};
+function choose(btn){
+  document.querySelectorAll('.node').forEach(n=>n.setAttribute('aria-pressed',String(n===btn)));
+  document.querySelectorAll('.wires path').forEach(p=>p.classList.toggle('on',p.dataset.link.split(' ').includes(btn.id)));
+  const node=$('note');
+  const [category,body,code]=notes[btn.id];
+  [category,btn.textContent,body,code].forEach((v,i)=>node.children[i].textContent=v);
+  node.classList.remove('reveal');void node.offsetWidth;node.classList.add('reveal');
+}
+document.querySelectorAll('.node').forEach(btn=>btn.onclick=()=>choose(btn));
+choose($('core'));
+
+function expand(button,open){
+  button.setAttribute("aria-expanded",String(open));
+  button.nextElementSibling.inert=!open;
+  button.querySelector('.summary').setAttribute('aria-hidden',String(open));
+}
+const toggles=document.querySelectorAll('.toggle');
+toggles.forEach(btn=>{
+  expand(btn,btn.getAttribute('aria-expanded')==='true');
+  btn.onclick=()=>expand(btn,btn.getAttribute('aria-expanded')!=='true');
+});
+$('show').onclick=()=>toggles.forEach(t=>expand(t,true));
+$('hide').onclick=()=>toggles.forEach(t=>expand(t,false));
+
+const methods=[
+ ['PowerShell',$('quick').textContent],
+ ['Local agent prompt','From this trusted checkout, inspect the installer and run .\\install.ps1 -DryRun. Stop on conflicts. If only the bridge registrations and backups are affected, install with .\\install.ps1 and run python doctor.py. Keep read-only defaults. Do not enable scheduled tasks or call a model.'],
+ ['Manual checklist',String.raw`1. Back up the host configurations.
+2. Copy plugin.json, agents, rules and skills from plugin/ into %USERPROFILE%\.gemini\config\plugins\codex-bridge.
+3. Merge the plugin MCP template into mcp_config.json with absolute paths to Python and bridge_mcp.py.
+4. Add the reverse entry below to your Codex config.toml, replacing both placeholders. Run python doctor.py.
+
+[mcp_servers.antigravity_bridge]
+command = '<PYTHON>'
+args = ['-B', '-X', 'utf8', '-u', '<BRIDGE_MCP>', '--mode', 'antigravity']
+startup_timeout_sec = 30
+tool_timeout_sec = 180`]
+];
+const tabs=[...document.querySelectorAll('.tabs button')];
+function change(i){
+  tabs.forEach((b,j)=>{b.setAttribute('aria-selected',String(i===j));b.tabIndex=i===j?0:-1});
+  tabs[i].parentElement.style.setProperty('--offset',i*100+'%');
+  const panel=$('instructions');
+  panel.setAttribute('aria-labelledby',tabs[i].id);
+  panel.querySelector('.file span').textContent=methods[i][0];
+  $('setup').textContent=methods[i][1];
+  panel.classList.remove('reveal');void panel.offsetWidth;panel.classList.add('reveal');
+  const btn=panel.querySelector('button');
+  btn.classList.remove('copied');btn.lastChild.textContent='Copy';
+}
+tabs.forEach((b,i)=>{
+  b.onclick=()=>change(i);
+  b.onkeydown=e=>{
+    const j={ArrowRight:(i+1)%3,ArrowLeft:(i+2)%3,Home:0,End:2}[e.key];
+    if(typeof j==='number'){e.preventDefault();change(j);tabs[j].focus()}
+  };
+});
+change(0);
+document.querySelectorAll('[data-source]').forEach(b=>{
+  let timer;
+  const label=b.lastChild,original=label.textContent;
+  b.onclick=async()=>{
+    const source=$(b.dataset.source).textContent;
+    let ok=false;
+    try{await navigator.clipboard.writeText(source);ok=true}catch{
+      const area=document.createElement('textarea');
+      area.value=source;area.style.cssText='position:fixed;inset:0;opacity:0';
+      document.body.append(area);area.select();
+      try{ok=document.execCommand('copy')}catch{}
+      area.remove();b.focus({preventScroll:true});
+    }
+    if(!ok&&b.dataset.source==='quick')location.hash='install';
+    b.classList.toggle('copied',ok);
+    label.textContent=ok?'Copied':'Copy manually';
+    clearTimeout(timer);
+    timer=setTimeout(()=>{b.classList.remove('copied');label.textContent=original},1800);
+  };
+});
+</script></body></html>

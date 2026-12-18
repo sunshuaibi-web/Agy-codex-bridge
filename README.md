@@ -1,18 +1,32 @@
-# Antigravity ↔ Codex Bridge
+<h1 align="center">Antigravity ↔ Codex Bridge</h1>
 
-[简体中文](README.zh-CN.md) · [Agent installer](docs/INSTALL_FOR_AGENTS.md) · [Architecture](docs/architecture.md) · [Security](SECURITY.md)
+<p align="center">Two agents, one review thread. Follow every turn without copying the conversation.</p>
+<p align="center">
+  <img alt="bridge 2.1.0" src="https://img.shields.io/badge/bridge-2.1.0-B54730?style=flat-square&amp;labelColor=34363B">
+  <img alt="platform Windows" src="https://img.shields.io/badge/platform-Windows-5B606A?style=flat-square&amp;labelColor=34363B">
+  <img alt="Python 3.11+" src="https://img.shields.io/badge/Python-3.11%2B-5B606A?style=flat-square&amp;labelColor=34363B">
+  <img alt="license MIT" src="https://img.shields.io/badge/license-MIT-5B606A?style=flat-square&amp;labelColor=34363B">
+</p>
+<p align="center"><a href="README.zh-CN.md">简体中文</a> &nbsp; · &nbsp; <a href="#start">Quick start</a> &nbsp; · &nbsp; <a href="#install">Installation</a> &nbsp; · &nbsp; <a href="docs/architecture.md">Architecture</a> &nbsp; · &nbsp; <a href="SECURITY.md">Security</a></p>
 
-**Ask for a second opinion without copying the conversation.** Either agent can open a topic, challenge an assumption or hand off a scoped change. Follow progress in Antigravity, stop a turn and pick up from the last public output.
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/hero-architecture-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="docs/images/hero-architecture-light.svg">
+    <img src="docs/images/hero-architecture-light.svg" width="100%" alt="Local MCP bridge connecting Antigravity and Codex">
+  </picture>
+</p>
 
-![Bidirectional local MCP architecture](docs/images/hero-architecture.png)
+<p align="center">
+  <a href="https://sunshuaibi-web.github.io/Agy-codex-bridge/"><strong>Try the interactive demo</strong></a>
+  <br><sub>Available once GitHub Pages is enabled. You can also open docs/index.html offline.</sub>
+</p>
 
-Windows · v2.1.0 · Python 3.11+ · MIT · Independent community project
+<a id="start"></a>
 
-The bridge runs locally over stdio and SQLite with no bridge telemetry. Model requests still go through your signed-in clients to their providers. The panel currently uses Simplified Chinese.
+## Quick start
 
-## First review in three steps
-
-Install and sign in to Codex and Antigravity. You need a native `codex.exe` supporting app-server, `agy.exe` and an Antigravity host with native plugin and MCP Apps support. Keep this checkout in a trusted, user-writable location. Run from its root in a normal PowerShell window.
+On Windows, sign in to both clients and open PowerShell at the checkout root. Use Python 3.11+, a native `codex.exe` with app-server, `agy.exe` and an Antigravity host supporting plugins and MCP Apps.
 
 ```powershell
 .\install.ps1 -DryRun
@@ -26,22 +40,19 @@ Restart both hosts. Ask Antigravity to **open the live bridge panel** and try th
 
 In Codex, try “Ask Antigravity to read the test plan and identify one missing acceptance criterion. Use read-only access.” Real requests can consume quota.
 
-## Why use the bridge?
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/sidebar-showcase-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="docs/images/sidebar-showcase-light.png">
+    <img src="docs/images/sidebar-showcase-light.png" width="424" alt="Live sidebar with illustrative review data">
+  </picture>
+</p>
 
-- **Persistent sessions.** The forward path keeps `codex app-server` alive with the Windows unelevated sandbox. The reverse path uses `agy` with a native conversation ID. A topic and project directory identify follow-ups. An optional window ID protects against topic drift.
-- **Live review.** Both sides start collapsed. The active reply streams open until you collapse it. Inspect Markdown, copy code, rename a topic and see quota windows, duration and activity.
-- **Per-turn choices.** Pin the next Codex model and effort without sending a prompt. The catalog filters `low / medium / high / xhigh / max / ultra` by model. Recorded labels stay with their turn. Switching models may increase uncached input.
-- **Long tasks.** A 120-second handoff returns a job ID. Progress renews the 300-second idle timer. A silent model can time out, and the default one-hour safety limit still applies. Public partial text survives interruption.
-- **Opt-in recovery.** Inspect 5h and 7d windows. Enable automatic detection separately for eligible 5h interruptions. Unknown history or permission changes can prevent resumption.
-- **Independent judgment.** The included rules ask reviewers to explain disagreements, separate evidence from conjecture and propose a discriminating check.
+The native panel uses Simplified Chinese. The example shows a fictional review. Both agents default to read-only.
 
-![Activity, panel, model controls and quota recovery](docs/images/workflow-highlights.png)
+## What stays with a topic
 
-### What changes compared with common workflows?
-
-These are workflow examples, not benchmarks of named products.
-
-| Capability | Manual copy/paste | Fresh CLI process per request, no saved ID | This bridge |
+| Capability | Manual copy/paste | One-shot CLI without session IDs | This bridge |
 |---|---|---|---|
 | Follow-up context | User chooses excerpts | Resend context | Native session per direction |
 | Visible progress | Switch windows | Terminal output | Collapsible live panel |
@@ -51,13 +62,45 @@ These are workflow examples, not benchmarks of named products.
 
 Thread reuse can help provider caching. No cache hit rate or cost reduction is guaranteed.
 
-![Light and dark panel with synthetic review data](docs/images/sidebar-panel-preview.png)
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/workflow-lifecycle-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="docs/images/workflow-lifecycle-light.svg">
+    <img src="docs/images/workflow-lifecycle-light.svg" width="100%" alt="Handoff, idle timeout and optional recovery">
+  </picture>
+</p>
 
-## Three installation options
+- **Persistent sessions.** The forward path keeps `codex app-server` alive with the Windows unelevated sandbox. The reverse path uses `agy` with a native conversation ID. A topic and project directory identify follow-ups. An optional window ID protects against topic drift.
+- **Live review.** Both sides start collapsed. The active reply streams open until you collapse it. Inspect Markdown, copy code, rename a topic and see quota windows, duration and activity.
+- **Per-turn choices.** Pin the next Codex model and effort without sending a prompt. The catalog filters `low / medium / high / xhigh / max / ultra` by model. Recorded labels stay with their turn. Switching models may increase uncached input.
+- **Long tasks.** A 120-second handoff returns a job ID. Progress renews the 300-second idle timer. A silent model can time out, and the default one-hour safety limit still applies. Public partial text survives interruption.
+- **Opt-in recovery.** Inspect 5h and 7d windows. Enable automatic detection separately for eligible 5h interruptions. Unknown history or permission changes can prevent resumption.
+- **Independent judgment.** The included rules ask reviewers to explain disagreements, separate evidence from conjecture and propose a discriminating check.
 
-1. **PowerShell** uses the three commands above. The installer uses the included offline HTML. To rebuild, install Node 22+ and npm and use `.\install.ps1 -RebuildUI`. A rebuild may download locked dependencies.
-2. **Ask your agent** with the [copyable instructions](docs/INSTALL_FOR_AGENTS.md). The agent can inspect the plan, run diagnostics and report conflicts.
-3. **Manual**. Back up both configs. Copy `plugin/plugin.json`, `agents/`, `rules/` and `skills/` from `plugin/` into `%USERPROFILE%\.gemini\config\plugins\codex-bridge\`. Merge the server from `plugin/mcp_config.template.json` into `mcp_config.json` there. Replace `<PYTHON>` and `<BRIDGE_MCP>` with absolute paths, JSON-escaping backslashes. Add the block below to `%USERPROFILE%\.codex\config.toml` (or `CODEX_HOME`). Replace placeholders with the same paths. Never duplicate a server. Run the doctor and restart.
+> The bridge runs locally without telemetry. The signed-in clients still send inference requests to their providers.
+
+<a id="install"></a>
+
+## Installation
+
+<details>
+<summary><strong>PowerShell · recommended</strong></summary>
+
+Run the three commands above. The installer uses the included offline HTML. To rebuild, install Node 22+ and npm and use `.\install.ps1 -RebuildUI`. A rebuild may download locked dependencies.
+
+</details>
+
+<details>
+<summary><strong>Ask a local agent</strong></summary>
+
+Use the [copyable instructions](docs/INSTALL_FOR_AGENTS.md). The agent can inspect the plan, run diagnostics and report conflicts.
+
+</details>
+
+<details>
+<summary><strong>Manual plugin and MCP setup</strong></summary>
+
+Back up both configs. Copy `plugin/plugin.json`, `agents/`, `rules/` and `skills/` from `plugin/` into `%USERPROFILE%\.gemini\config\plugins\codex-bridge\`. Merge the server from `plugin/mcp_config.template.json` into `mcp_config.json` there. Replace `<PYTHON>` and `<BRIDGE_MCP>` with absolute paths, JSON-escaping backslashes. Add the block below to `%USERPROFILE%\.codex\config.toml` (or `CODEX_HOME`). Replace placeholders with the same paths. Never duplicate a server. Run the doctor and restart.
 
 ```toml
 [mcp_servers.antigravity_bridge]
@@ -66,6 +109,8 @@ args = ['-B', '-X', 'utf8', '-u', '<BRIDGE_MCP>', '--mode', 'antigravity']
 startup_timeout_sec = 30
 tool_timeout_sec = 180
 ```
+
+</details>
 
 The installer references this checkout in place. It backs up changed files under the private data directory and stops on unmanaged collisions. Use `.\uninstall.ps1 -DryRun` then `.\uninstall.ps1` before moving the checkout. History and backups remain. For manual installs remove only your own entries and plugin files.
 

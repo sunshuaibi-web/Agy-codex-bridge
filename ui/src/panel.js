@@ -9,6 +9,40 @@ const el=(tag,text,cls)=>{
   return n;
 };
 
+const paths={
+  renameTopic:"M14 5l5 5M4 20l4-1L21 6l-4-4L4 15z",
+  delTopic:"M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7",
+  applyConfig:"M5 12l4.5 4.5L19 7",
+  autoConfig:"M3 10a9 9 0 1 1 2 8M3 4v6h6",
+  refreshModels:"M20 10a8 8 0 0 0-14-3L4 10m0-6v6h6m-6 4a8 8 0 0 0 14 3l2-3m0 6v-6h-6",
+  down:"M5 9l7 7 7-7",copy:"M8 8h12v13H8zM4 16V3h12"
+};
+function icon(id,size=17){
+  const ns="http://www.w3.org/2000/svg",svg=document.createElementNS(ns,"svg"),path=document.createElementNS(ns,"path");
+  for(const [k,v] of Object.entries({width:size,height:size,viewBox:"0 0 24 24",fill:"none",stroke:"currentColor","stroke-width":1.5,"stroke-linecap":"round","stroke-linejoin":"round","aria-hidden":"true"}))svg.setAttribute(k,v);
+  path.setAttribute("d",paths[id]);
+  svg.append(path);
+  return svg;
+}
+function iconButton(id,title){
+  const b=$(id);
+  b.title=title;
+  b.setAttribute("aria-label",title);
+  b.replaceChildren(icon(id));
+}
+iconButton("renameTopic","改名");
+iconButton("delTopic","删除主题");
+iconButton("applyConfig","应用到下轮");
+iconButton("autoConfig","恢复自动");
+iconButton("refreshModels","刷新模型目录");
+document.querySelector("nav").onkeydown=e=>{
+  if(!["ArrowLeft","ArrowRight","Home","End"].includes(e.key))return;
+  e.preventDefault();
+  const next=e.key==="Home"?false:e.key==="End"?true:e.target.id==="chatTab";
+  tab(next,true);
+  $(next?"wakeTab":"chatTab").focus();
+};
+
 let topic="",cursor=0,generation=0,force=false,busy=false,snapshot=null,userChoseTab=false;
 let windowId="",lastActiveJobId="",manualPicked=false;
 let delArmId="",delTimer=null;
@@ -23,6 +57,9 @@ const labels={
 };
 
 function theme(context){
+  const root=document.documentElement;
+  root.classList.add("theme-change");
+  requestAnimationFrame(()=>requestAnimationFrame(()=>root.classList.remove("theme-change")));
   if(context?.theme){
     applyDocumentTheme(context.theme);
     document.documentElement.style.colorScheme=context.theme;
@@ -32,6 +69,8 @@ function theme(context){
 
 function tab(wake,manual=false){
   if(manual)userChoseTab=true;
+  $("chatTab").tabIndex=wake?-1:0;
+  $("wakeTab").tabIndex=wake?0:-1;
   $("chat").hidden=wake;
   $("wake").hidden=!wake;
   $("chatTab").setAttribute("aria-selected",String(!wake));
@@ -144,15 +183,21 @@ function quota(){
   if(!snapshot)return;
   const q=snapshot.quota||{};
   const now=Date.now()/1000;
-  $("quota").replaceChildren(...["5h","7d"].map(key=>{
-    const box=document.createElement("section");
+  ["5h","7d"].forEach((key,index)=>{
+    const box=$("quota").children[index]||el("section");
     const w=q[key];
     const remain=w?Math.max(0,Math.round(100-w.used)):null;
     const head=el("div",null,"qhead");
     head.append(el("strong",key+" 额度"),el("strong",remain!=null?`剩余 ${remain}%`:"未知"));
-    const bar=document.createElement("progress");
-    bar.max=100;
-    if(remain!=null)bar.value=remain;
+    let bar=$(key+"-meter");
+    if(!bar){
+      bar=el("span",null,"meter");
+      bar.id=key+"-meter";
+      bar.append(el("i"));
+      bar.setAttribute("aria-hidden","true");
+    }
+    bar.toggleAttribute("data-low",remain!=null&&remain<=10);
+    bar.firstChild.style.transform="scaleX("+((remain??0)/100)+")";
     let label="重置时间未知";
     if(key==="5h"&&w&&w.used===0&&(!w.reset||w.reset-now>=17880)){
       label="当前空闲（尚未开启 5h 窗口）";
@@ -165,9 +210,15 @@ function quota(){
       label=(d?`${d}天 `:"")+`${h}时 ${m}分 ${s}秒后重置`;
       box.title="预计重置："+new Date(w.reset*1000).toLocaleString();
     }
-    box.append(head,bar,el("small",label));
-    return box;
-  }));
+    if(!box.isConnected){
+      box.append(head,bar,el("small",label));
+      $("quota").append(box);
+    }else{
+      box.firstChild.replaceWith(head);
+      box.lastChild.textContent=label;
+      if(!w?.reset)box.removeAttribute("title");
+    }
+  });
   const err=snapshot.quota_error;
   $("qerr").hidden=!err;
   $("qerr").textContent=err?`额度刷新提示：${err}`:"";
@@ -201,7 +252,7 @@ function disarmDelete(){
   delArmId="";
   if(delTimer){clearTimeout(delTimer);delTimer=null}
   const b=$("delTopic");
-  if(b){b.textContent="删除";b.classList.remove("danger")}
+  if(b){iconButton("delTopic","删除主题");b.classList.remove("danger")}
 }
 
 function resetTopicView(){
@@ -236,20 +287,29 @@ function inline(node,text){
 function codeBlock(language,source){
   const box=el("div",null,"code");
   const head=el("div",null,"code-head");
-  const copy=button("复制",async()=>{
+  let timer;
+  const swap=el("span",null,"swap"),label=el("span","复制");
+  swap.append(icon("copy",15),icon("applyConfig",15));
+  label.setAttribute("aria-live","polite");
+  const copy=button("",async()=>{
+    let ok=false;
     try{
       await navigator.clipboard.writeText(source);
-      copy.textContent="已复制";
+      ok=true;
     }catch{
       const range=document.createRange();
       range.selectNodeContents(code);
       const selection=getSelection();
       selection.removeAllRanges();
       selection.addRange(range);
-      copy.textContent=document.execCommand("copy")?"已复制":"已选中，请复制";
+      try{ok=document.execCommand("copy")}catch{}
     }
-    setTimeout(()=>copy.textContent="复制",1800);
+    copy.classList.toggle("copied",ok);
+    label.textContent=ok?"已复制":"已选中，请复制";
+    clearTimeout(timer);
+    timer=setTimeout(()=>{copy.classList.remove("copied");label.textContent="复制"},1800);
   });
+  copy.append(swap,label);
   head.append(el("span",language||"代码"),copy);
   const code=el("code",source);
   const pre=el("pre");
@@ -338,6 +398,7 @@ function updateCard(card,job){
   card.node.classList.toggle("open",open);
   card.toggle.setAttribute("aria-expanded",String(open));
   card.fold.inert=!open;
+  card.toggle.lastChild.setAttribute("aria-hidden",String(open));
   if(card.dirty){
     card.count.textContent=Array.from(card.text).length.toLocaleString()+" 字";
     card.preview.textContent=previewText(card.text)||"…";
@@ -363,14 +424,20 @@ function createCard(e){
   const head=el("span",null,"card-head");
   const stamp=el("time",formatTime(e.created));
   stamp.title=new Date(e.created*1000).toLocaleString();
-  head.append(el("span",e.type==="error"?"异常":e.author,"role"),card.tag,card.count,stamp,el("span",null,"arrow"));
+  head.append(el("span",e.type==="error"?"异常":e.author,"role"),card.tag,card.count,stamp,icon("down",15));
   card.toggle=button("",()=>{
     card.manual=!node.classList.contains("open");
     updateCard(card,snapshot.jobs.find(j=>j.id===card.jobId));
   },"card-toggle");
-  card.toggle.append(head,card.preview);
+  head.lastChild.classList.add("arrow");
+  const summary=el("span",null,"summary"),clip=el("span");
+  clip.append(card.preview);
+  summary.append(clip);
+  card.toggle.append(head,summary);
   const inner=el("div");
   inner.append(card.content);
+  card.fold.id="body-"+bubbles.size;
+  card.toggle.setAttribute("aria-controls",card.fold.id);
   card.fold.append(inner);
   node.append(card.toggle,card.fold);
   $("messages").append(node);
@@ -426,7 +493,8 @@ function render(data){
   snapshot=data;
   quota();
   const h=$("health");
-  h.textContent=(data.daemon.online?"守护在线":"守护离线")+" · 预热"+(data.settings.warmup_enabled?`开(${data.settings.warmup_time})`:"关");
+  h.textContent=data.daemon.online?"守护在线":"守护离线";
+  h.title="预热"+(data.settings.warmup_enabled?`开(${data.settings.warmup_time})`:"关");
   h.className="badge "+(data.daemon.online?"ok":"warn");
 
   const topicItems=data.topics.length
@@ -576,6 +644,7 @@ $("delTopic").onclick=async()=>{
   if(delArmId!==topic){
     delArmId=topic;
     $("delTopic").textContent="确认删除";
+    $("delTopic").setAttribute("aria-label","确认删除");
     $("delTopic").classList.add("danger");
     if(delTimer)clearTimeout(delTimer);
     delTimer=setTimeout(disarmDelete,4000);

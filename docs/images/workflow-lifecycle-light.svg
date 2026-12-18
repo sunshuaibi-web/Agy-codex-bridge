@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="480" viewBox="0 0 1200 480" role="img" aria-labelledby="title desc">
+<title id="title">Long-running turns</title><desc id="desc">The watchdog runs from dispatch. A job ID is handed off at 120 seconds. Activity renews a 300-second idle limit. Only verified quota interruptions can be resumed.</desc>
+<rect width="1200" height="480" fill="#F7F6F2"/>
+<g font-family="Arial, Microsoft YaHei, sans-serif" stroke-linejoin="round" stroke-linecap="round">
+<text x="40" y="50" fill="#C84B31" font-size="19" font-weight="600" text-anchor="start" font-family="Consolas, monospace">FIG. 02</text>
+<text x="152" y="50" fill="#16181D" font-size="22" font-weight="600" text-anchor="start">Long-running turns</text>
+<text x="1160" y="50" fill="#5B606A" font-size="19" font-weight="400" text-anchor="end">任务生命周期</text>
+<path d="M40 74H1160" fill="none" stroke="#cac8c2" stroke-width="1"/>
+<rect x="40" y="121" width="232" height="146" rx="9" fill="#FFFFFF" stroke="#cac8c2" stroke-width="1.5"/>
+<rect x="392" y="121" width="328" height="146" rx="9" fill="#FFFFFF" stroke="#cac8c2" stroke-width="1.5"/>
+<rect x="840" y="121" width="320" height="146" rx="9" fill="#FFFFFF" stroke="#cac8c2" stroke-width="1.5"/>
+<text x="62" y="169" fill="#16181D" font-size="36" font-weight="600" text-anchor="start">120 s</text>
+<text x="62" y="208" fill="#16181D" font-size="23" font-weight="600" text-anchor="start">Job handoff</text>
+<text x="62" y="241" fill="#5B606A" font-size="18" font-weight="400" text-anchor="start">后台交接 · 继续运行</text>
+<text x="416" y="169" fill="#16181D" font-size="36" font-weight="600" text-anchor="start">300 s</text>
+<path d="M581 159h31l10-21 12 37 8-16h48" fill="none" stroke="#C84B31" stroke-width="2.4"/>
+<text x="416" y="208" fill="#16181D" font-size="23" font-weight="600" text-anchor="start">Idle watchdog</text>
+<text x="416" y="241" fill="#5B606A" font-size="18" font-weight="400" text-anchor="start">每次活跃事件重置空闲计时</text>
+<text x="864" y="169" fill="#16181D" font-size="29" font-weight="600" text-anchor="start">Partial reply</text>
+<text x="864" y="209" fill="#5B606A" font-size="21" font-weight="400" text-anchor="start">Keep streamed text</text>
+<text x="864" y="241" fill="#5B606A" font-size="18" font-weight="400" text-anchor="start">中断时保留已输出正文</text>
+<path d="M272 193H392M720 193H840" fill="none" stroke="#16181D" stroke-width="2"/>
+<path d="M374 186l9 7 -9 7" fill="none" stroke="#16181D" stroke-width="2.4"/>
+<path d="M822 186l9 7 -9 7" fill="none" stroke="#16181D" stroke-width="2.4"/>
+<text x="332" y="175" fill="#5B606A" font-size="18" font-weight="400" text-anchor="middle">Track</text>
+<text x="780" y="175" fill="#5B606A" font-size="18" font-weight="400" text-anchor="middle">Abort</text>
+<path d="M1000 267V323M840 377H556V267" fill="none" stroke="#16181D" stroke-width="2"/>
+<path d="M548 283l8-10 8 10" fill="none" stroke="#16181D" stroke-width="2"/>
+<circle cx="1000" cy="267" r="5" fill="#C84B31"/>
+<circle cx="556" cy="267" r="5" fill="#C84B31"/>
+<rect x="840" y="323" width="320" height="107" rx="9" fill="#FFFFFF" stroke="#cac8c2" stroke-width="1.5"/>
+<text x="864" y="366" fill="#16181D" font-size="25" font-weight="600" text-anchor="start">5h quota reset</text>
+<text x="864" y="401" fill="#5B606A" font-size="18" font-weight="400" text-anchor="start">仅限额中断 · 可选续跑</text>
+<text x="698" y="360" fill="#5B606A" font-size="19" font-weight="400" text-anchor="middle">Recheck access</text>
+<text x="698" y="408" fill="#5B606A" font-size="18" font-weight="400" text-anchor="middle">校验后续接原线程</text>
+<text x="40" y="354" fill="#16181D" font-size="21" font-weight="600" text-anchor="start">Timing starts at dispatch.</text>
+<text x="40" y="392" fill="#5B606A" font-size="18" font-weight="400" text-anchor="start">计时从派发开始，交接不重启计时。</text>
+</g></svg>
