@@ -109,7 +109,7 @@ try {
       await ui.click(".tick:nth-child(3)");
       assert.equal(await ui.innerText("#effort"), "high");
 
-      for (const id of ["topic", "model", "effort"]) {
+      for (const id of ["topic", "model"]) {
         await ui.click("#" + id);
         await ui.waitForSelector(".menu.shown");
         await page.waitForTimeout(235);
@@ -121,33 +121,6 @@ try {
             r.y + r.height <= 620,
           JSON.stringify(r),
         );
-        if (id === "effort") {
-          for (const effort of [
-            "low",
-            "medium",
-            "high",
-            "xhigh",
-            "max",
-            "ultra",
-          ]) {
-            await ui.click(".step[aria-label=" + effort + "]");
-            assert.equal(await ui.locator("#effort").innerText(), effort);
-            assert.deepEqual(
-              await ui.evaluate(() =>
-                [
-                  ...document.querySelectorAll(
-                    ".step,.trigger,.panel,.track,.menu",
-                  ),
-                ]
-                  .filter((x) => x.scrollWidth > x.clientWidth + 1)
-                  .map((x) => x.className),
-              ),
-              [],
-            );
-          }
-          await page.keyboard.press("ArrowLeft");
-          assert.equal(await ui.locator("#effort").innerText(), "max");
-        }
         await page.keyboard.press("Escape");
         assert.equal(await ui.evaluate(() => document.activeElement.id), id);
       }
@@ -158,17 +131,9 @@ try {
     await wait();
     assert.equal(await ui.locator(".finder input").inputValue(), "Mini");
     await page.keyboard.press("Enter");
-    await ui.click("#effort");
-    assert.equal(await ui.locator(".step:disabled").count(), 3);
-    await page.keyboard.press("Escape");
     await wait();
     assert.equal(await ui.locator("#model").innerText(), "gpt-6-mini");
-    assert.equal(
-      await ui
-        .locator(".dirty")
-        .evaluate((x) => getComputedStyle(x).backgroundColor),
-      "rgb(213, 252, 78)",
-    );
+    assert(await ui.locator("#applyConfig.dirty").isVisible());
     assert.equal(await ui.locator(".tick:disabled").count(), 3);
     await ui.click("#applyConfig");
     await ui.waitForSelector(".toast");

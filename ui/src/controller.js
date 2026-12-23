@@ -112,12 +112,22 @@ export function mount(
     if (slider.disabled && drag !== null) endDrag();
   }
 
+  let flashTimer = null;
+  function flashRuler() {
+    scale.classList.remove("flash");
+    void scale.offsetWidth;
+    scale.classList.add("flash");
+    clearTimeout(flashTimer);
+    flashTimer = setTimeout(() => scale.classList.remove("flash"), 560);
+  }
+
   function chooseLevel(index) {
     const trigger = $("effort");
     if (slider.disabled || trigger.disabled || ticks[index]?.disabled || !levels[index]) return;
     if (trigger.value !== levels[index]) {
       options(trigger, trigger.items, levels[index]);
       trigger.onchange();
+      flashRuler();
     }
   }
 
@@ -151,6 +161,10 @@ export function mount(
     moveSlider(event);
   };
   scale.onpointermove = (event) => {
+    const box = scale.getBoundingClientRect();
+    if (box.width) {
+      scale.style.setProperty("--hx", Math.max(0, Math.min(box.width, event.clientX - box.left)) + "px");
+    }
     if (event.pointerId === drag) moveSlider(event);
   };
   scale.onpointerup = (event) => {

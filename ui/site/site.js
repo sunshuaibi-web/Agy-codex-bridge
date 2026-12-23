@@ -197,11 +197,18 @@ if (scene === "pages-hero") {
         "play",
         "Try the demo",
         () => {
-          const { root, effort } = panels[0];
+          const { root } = panels[0];
           root.querySelector("#chatTab").click();
           root.scrollIntoView({ block: "nearest" });
-          effort.scrollIntoView({ block: "nearest" });
-          effort.click();
+          const ticks = [...root.querySelectorAll(".tick:not(:disabled)")];
+          const active = ticks.findIndex(
+            (t) => t.getAttribute("aria-pressed") === "true",
+          );
+          const next = ticks[active === 2 ? 3 : 2] || ticks[0];
+          if (next) {
+            next.scrollIntoView({ block: "nearest" });
+            next.click();
+          }
         },
         "Try the demo",
         ic("ArrowRight", 16),
