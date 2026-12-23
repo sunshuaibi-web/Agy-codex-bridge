@@ -1,12 +1,15 @@
 <!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>双 Agent 实时对话</title>
 <style>/*__CSS__*/</style></head><body>
 <main class="panel">
-<header class="top"><strong>双 Agent 协作</strong><span class="health" id="health">连接中</span><button id="refresh" class="plain" aria-label="刷新官方额度"></button></header>
-<div id="quota" class="quota"></div><div id="qerr" hidden></div>
-<div class="tabs" role="tablist"><span class="thumb"></span><button id="chatTab" role="tab">实时对话</button><button id="wakeTab" role="tab">额度与唤醒</button></div>
+<div class="mast">
+  <header class="top"><span class="health" id="health">连接中</span><button id="refresh" class="plain" aria-label="刷新官方额度"></button></header>
+  <div class="tabs" role="tablist"><span class="thumb"></span><button id="chatTab" role="tab">实时对话</button><button id="wakeTab" role="tab">额度与唤醒</button></div>
+</div>
 <div id="feedback" class="notices" role="status"></div>
-<section id="chat">
-  <div class="controls">
+<div class="deck" id="deck">
+  <div class="deck-top">
+    <div class="insignia"><svg class="fold" viewBox="0 0 72 72" fill="none" aria-hidden="true"><defs><linearGradient id="plum" x1=".2" y1="0" x2=".8" y2="1"><stop offset="0" stop-color="#efe5ff"></stop><stop offset="0.5" stop-color="#ab88ff"></stop><stop offset="1" stop-color="#7048ec"></stop></linearGradient><linearGradient id="shadowFold" x1=".2" y1="0" x2=".8" y2="1"><stop offset="0" stop-color="#5a27cc"></stop><stop offset="1" stop-color="#c098ff"></stop></linearGradient><linearGradient id="amber" x1=".2" y1="0" x2=".8" y2="1"><stop offset="0" stop-color="#ffda8c"></stop><stop offset="0.5" stop-color="#ff9260"></stop><stop offset="1" stop-color="#ff5a37"></stop></linearGradient><linearGradient id="inside" x1=".2" y1="0" x2=".8" y2="1"><stop offset="0" stop-color="#ca4b1c"></stop><stop offset="1" stop-color="#ff7757"></stop></linearGradient></defs><path d="M8 43L27 13Q29 10 33 10H58L44 26H34L22 45Z" fill="url(#shadowFold)"></path><path d="M62 29L44 58Q42 62 38 62H14L26 45H39L50 26Z" fill="url(#inside)"></path><path d="M4 43L23 13Q25 10 29 10H54Q50 10 47 15L30 42Q28 46 24 46H6Q2 46 4 43Z" fill="url(#plum)"></path><path d="M68 29L49 59Q47 62 43 62H18Q22 62 25 57L42 30Q44 26 48 26H66Q70 26 68 29Z" fill="url(#amber)"></path><path d="M6 42L24 14Q26 11 29 11H49 M26 57L43 31Q45 27 48 27H66" stroke="#fffeff" stroke-opacity="0.43" stroke-width="1.1"></path></svg></div>
+    <div class="deck-keys">
     <div class="topicline"><button id="topic" class="topic" aria-label="任务主题"></button>
       <button class="plain" id="renameTopic" disabled></button><button class="plain" id="manage" aria-label="管理主题与模型"></button>
     </div>
@@ -14,11 +17,23 @@
     <div class="cfg" id="modelRow"><button class="trigger model" id="model" aria-label="模型"></button>
       <button class="trigger effort" id="effort" aria-label="思考强度"></button><button class="apply" id="applyConfig" disabled></button></div>
     <div id="actions" hidden><button id="autoConfig">恢复自动</button><button id="refreshModels">刷新模型目录</button><button id="delTopic" disabled>删除主题</button></div>
+    </div>
   </div>
+  <div class="ruler">
+    <div class="scrub">
+      <span class="cursor"></span>
+      <input class="slide" id="effortSlider" type="range" step="1" aria-label="下轮思考强度" disabled>
+    </div>
+    <div class="tick-labels"></div>
+  </div>
+</div>
+<div id="quota" class="quota"></div>
+<div id="qerr" hidden></div>
+<section id="chat">
   <div id="active"></div>
   <div class="tools">
     <span class="total" id="messageCount">0 条消息</span>
-    <button id="expandMessages">全部展开</button>
+    <button class="expandAll" id="expandMessages">全部展开</button>
     <button class="collapse" id="collapseAll">全部收起</button>
   </div>
   <div id="messages" class="feed"><div class="empty">加载协作记录中…</div></div>

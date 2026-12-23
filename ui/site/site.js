@@ -7,7 +7,7 @@ import {
   logo,
   agent,
   svg,
-  bars,
+  effortMark,
   copyBtn,
 } from "../src/core.js";
 import { mount } from "../src/controller.js";
@@ -26,7 +26,8 @@ function consolePanel() {
     .querySelector("#demo")
     .content.firstElementChild.cloneNode(true);
   const q = (id) => root.querySelector("#" + id);
-  root.querySelector(".top strong").textContent = "Agy Bridge";
+  const titleEl = root.querySelector(".top strong");
+  if (titleEl) titleEl.textContent = "Agy Bridge";
   q("chatTab").textContent = "Live chat";
   q("wakeTab").textContent = "Limits & wake";
   const labels = [
@@ -374,7 +375,7 @@ if (scene === "pages-hero") {
             n.setAttribute("aria-checked", i === j),
           );
         },
-        bars(l),
+        effortMark(l, 16),
         l,
       ),
     ),

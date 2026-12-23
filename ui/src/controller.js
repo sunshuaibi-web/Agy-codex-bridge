@@ -1,9 +1,7 @@
 import {
-  ic,
+  ic, modelMark, effortMark,
   logo,
   agent,
-  bars,
-  ring,
   wave,
   levels,
   span,
@@ -36,19 +34,18 @@ export function mount(
   };
 
   let active, popup, dispose;
-  function notify(message) {
+  function notify(message, intent) {
     const stack = $("feedback");
     if (!message) {
       stack.replaceChildren();
       return;
     }
     if ([...stack.children].some((x) => x.dataset.message === message)) return;
+    const kind = intent || (/失败|异常|错误|error/i.test(message) ? "error"
+      : /^正在/.test(message) ? "busy" : /^(已|Saved|Applied)/.test(message) ? "ok" : "info");
     const box = div(
-      "toast",
-      ic(
-        /失败|错误|异常|error/i.test(message) ? "Activity" : "CircleCheck",
-        19,
-      ),
+      "toast " + kind,
+      ic({error:"CircleAlert", busy:"LoaderCircle", ok:"CircleCheck", info:"Info"}[kind], 18),
       div("", String(message)),
       btn("plain", "Close", () => box.remove(), ic("X", 14)),
     );
@@ -73,17 +70,115 @@ export function mount(
   $("health").prepend(el("i"));
   for (const [id, key, label] of [
     ["refresh", "RefreshCw", "刷新额度"],
-    ["renameTopic", "Pencil", "改名"],
+    ["renameTopic", "SquarePen", "改名"],
     ["manage", "SlidersHorizontal", "主题与模型设置"],
     ["applyConfig", "Check", "应用到下轮"],
   ]) {
     const b = $(id);
-    b.append(ic(key, 16));
+    b.append(ic(key, id === "applyConfig" ? 18 : 16));
     b.title = label;
     b.setAttribute("aria-label", label);
   }
-  $("chatTab").prepend(ic("MessagesSquare"));
-  $("wakeTab").prepend(ic("Activity"));
+  // Both controls edit the same next-turn draft. Only applyConfig persists it.
+  const slider = $("effortSlider");
+  const scale = slider.closest(".ruler");
+  const tickLabels = scale.querySelector(".tick-labels");
+  const ticks = levels.map((level, i) => {
+    const tick = el("button", level, "tick");
+    tick.tabIndex = -1;
+    tick.onclick = () => chooseLevel(i);
+    tickLabels.append(tick);
+    return tick;
+  });
+  let drag = null;
+  const enabledLevels = () => levels.map((_, i) => i).filter(i => !ticks[i].disabled);
+
+  function syncSlider() {
+    const trigger = $("effort");
+    const index = levels.indexOf(trigger.value);
+    const allowed = new Set(trigger.items?.map(([id]) => id));
+    ticks.forEach((tick, i) => {
+      tick.disabled = trigger.disabled || !allowed.has(levels[i]);
+      tick.setAttribute("aria-pressed", String(i === index && !tick.disabled));
+    });
+    const valid = enabledLevels();
+    slider.disabled = !valid.length;
+    slider.min = valid[0] ?? 0;
+    slider.max = valid.at(-1) ?? 5;
+    slider.value = valid.includes(index) ? index : slider.min;
+    slider.setAttribute("aria-valuetext", valid.includes(index) ? levels[index] : "未选择");
+    scale.classList.toggle("inactive", !valid.includes(index));
+    scale.style.setProperty("--n", slider.value);
+    if (slider.disabled && drag !== null) endDrag();
+  }
+
+  function chooseLevel(index) {
+    const trigger = $("effort");
+    if (slider.disabled || trigger.disabled || ticks[index]?.disabled || !levels[index]) return;
+    if (trigger.value !== levels[index]) {
+      options(trigger, trigger.items, levels[index]);
+      trigger.onchange();
+    }
+  }
+
+  function moveSlider(event) {
+    const box = tickLabels.getBoundingClientRect();
+    const valid = enabledLevels();
+    if (!box.width || !valid.length) return;
+    const x = (event.clientX - box.left) * levels.length / box.width - 0.5;
+    const pos = Math.min(valid.at(-1), Math.max(valid[0], x));
+    const nearest = valid.reduce((a, b) => Math.abs(pos - b) <= Math.abs(pos - a) ? b : a);
+    chooseLevel(nearest);
+    // Never interpolate across a gap in the selected model's capabilities.
+    const continuous = valid.includes(Math.floor(pos)) && valid.includes(Math.ceil(pos));
+    scale.style.setProperty("--float", continuous ? pos : nearest);
+  }
+  function endDrag() {
+    const pointer = drag;
+    drag = null;
+    if (pointer !== null && scale.hasPointerCapture(pointer)) scale.releasePointerCapture(pointer);
+    scale.classList.remove("moving");
+    scale.style.removeProperty("--float");
+  }
+  scale.onpointerdown = (event) => {
+    if (!event.isPrimary || event.button !== 0 || slider.disabled ||
+        event.target.closest("button:disabled")) return;
+    event.preventDefault();
+    slider.focus({ preventScroll: true });
+    drag = event.pointerId;
+    scale.setPointerCapture(drag);
+    scale.classList.add("moving");
+    moveSlider(event);
+  };
+  scale.onpointermove = (event) => {
+    if (event.pointerId === drag) moveSlider(event);
+  };
+  scale.onpointerup = (event) => {
+    if (event.pointerId !== drag) return;
+    moveSlider(event);
+    endDrag();
+  };
+  scale.onpointercancel = scale.onlostpointercapture = (event) => {
+    if (event.pointerId === drag) endDrag();
+  };
+  slider.oninput = () => {
+    const n = Number(slider.value);
+    const valid = enabledLevels();
+    if (valid.length) chooseLevel(valid.reduce((a,b) => Math.abs(n-b) < Math.abs(n-a) ? b : a));
+    syncSlider();
+  };
+  slider.onkeydown = (event) => {
+    const valid = enabledLevels();
+    const i = valid.indexOf(Number(slider.value));
+    const to = { ArrowLeft: i-1, ArrowDown: i-1, ArrowRight: i+1, ArrowUp: i+1,
+      Home: 0, End: valid.length-1 }[event.key];
+    if (to == null || !valid.length) return;
+    event.preventDefault();
+    chooseLevel(valid[Math.min(valid.length-1, Math.max(0, to))]);
+  };
+  syncSlider();
+  $("expandMessages").prepend(ic("ChevronsUpDown", 13));
+  $("collapseAll").prepend(ic("ChevronsDownUp", 13));
   $("collapseAll").before(span("hair"));
   root.querySelector(".tabs").onkeydown = (e) => {
     if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) return;
@@ -119,13 +214,11 @@ export function mount(
       : id === "recent"
         ? items.find((x) => x[0] === next)?.[1] ?? t("请重新选择会话", "Select a thread")
         : next || items[0]?.[1] || "默认";
+    anchor.title = caption || t("默认", "Default");
     anchor.replaceChildren(
       id === "effort"
-        ? bars(next)
-        : ic(
-            id === "model" ? "Box" : id === "recent" ? "Clock3" : "Folder",
-            16,
-          ),
+        ? effortMark(next)
+        : id === "model" ? modelMark() : ic(id === "recent" ? "Clock3" : "FolderOpen",16),
       span("clip", caption || "默认"),
       ic(id === "model" ? "ChevronsUpDown" : "ChevronDown", 14),
     );
@@ -180,17 +273,19 @@ export function mount(
       let v = anchor.value;
       const label = el("b", v);
       menu.append(
-        div("efforttitle", ic("Cpu"), t("思考强度", "Reasoning effort"), label),
+        div("efforttitle", effortMark(v,18), t("思考强度", "Reasoning effort"), label),
       );
       const track = div("track"),
         slots = div("slots");
       slots.setAttribute("role", "radiogroup");
+      slots.setAttribute("aria-label",t("思考强度","Reasoning effort"));
       function draw() {
         label.textContent = v;
+        menu.dataset.effort = v;
+        menu.querySelector(".iris").dataset.effort = v;
         track.style.setProperty("--pos", levels.indexOf(v));
         Array.from(slots.children).forEach((e, i) => {
           e.setAttribute("aria-checked", levels[i] === v);
-          e.classList.toggle("filled", i <= levels.indexOf(v));
           e.tabIndex = levels[i] === v ? 0 : -1;
         });
       }
@@ -203,7 +298,6 @@ export function mount(
             draw();
             choose(l, false);
           },
-          bars(l),
           span("", l),
         );
         b.setAttribute("role", "radio");
@@ -211,6 +305,59 @@ export function mount(
         slots.append(b);
       });
       track.append(span("stepthumb"), slots);
+      // Capture only after actual travel. Normal clicks and keyboard radio events stay native.
+      let gesture = null;
+      track.onpointerdown = (ev) => {
+        if (!ev.isPrimary || ev.button !== 0 || gesture) return;
+        gesture = {id:ev.pointerId, start:ev.clientX, original:v, moving:false};
+      };
+      function move(ev) {
+        if (!gesture || gesture.id !== ev.pointerId) return;
+        if (!gesture.moving) {
+          if (Math.abs(ev.clientX - gesture.start) < 3) return;
+          gesture.moving = true;
+          track.setPointerCapture(ev.pointerId);
+          track.classList.add("scrubbing");
+        }
+        const rect = slots.getBoundingClientRect();
+        const enabled = levels.map((_, i) => i).filter(i => !slots.children[i].disabled);
+        if (!enabled.length) return;
+        const at = Math.min(enabled.at(-1), Math.max(enabled[0],
+          (ev.clientX - rect.left) * levels.length / rect.width - 0.5));
+        const nearest = enabled.reduce((a,b) => Math.abs(at-b) <= Math.abs(at-a) ? b : a);
+        if (v !== levels[nearest]) {
+          v = levels[nearest];
+          draw();
+        }
+        // Avoid sliding through unsupported holes in a model's capabilities.
+        track.style.setProperty("--pos", enabled.includes(Math.floor(at)) &&
+          enabled.includes(Math.ceil(at)) ? at : nearest);
+      }
+      function finish(ev, cancel=false) {
+        if (!gesture || ev.pointerId !== gesture.id) return;
+        if (!cancel && gesture.moving) move(ev);
+        const g = gesture;
+        gesture = null;
+        track.classList.remove("scrubbing");
+        if (!g.moving) return;
+        if (cancel) v = g.original;
+        draw();
+        if (!cancel) {
+          choose(v, false);
+          slots.querySelector('[aria-checked="true"]')?.focus({preventScroll:true});
+        }
+      }
+      track.onpointermove = move;
+      track.onpointerup = e => finish(e);
+      track.onpointercancel = e => finish(e,true);
+      track.onlostpointercapture = e => {
+        if (e.target === track) finish(e,true);
+      };
+      track.onpointerleave = e => {
+        if (gesture && !gesture.moving && e.pointerType === "mouse") finish(e,true);
+      };
+
+
       draw();
       const done = btn(
         "done",
@@ -246,6 +393,7 @@ export function mount(
           ic(key),
           target.textContent,
         );
+        if (id === "delTopic") b.classList.add("danger");
         b.disabled = target.disabled;
         menu.append(b);
       }
@@ -296,7 +444,7 @@ export function mount(
           "opt",
           title,
           () => choose(id),
-          span("sloticon", ic(mod ? "Box" : "Folder")),
+          span("sloticon", mod ? modelMark() : ic("FolderOpen")),
           div("opttext", el("b", name), el("small", detail)),
           span("hint", hint),
           selected ? ic("Check", 15) : span("spacer"),
@@ -360,8 +508,11 @@ export function mount(
         (x) => !x.disabled && !x.hidden,
       );
       const j = opts.indexOf(e.target);
-      if (j < 0 && e.key === "Enter" && e.target.tagName === "INPUT")
+      if (j < 0 && e.key === "Enter" && e.target.tagName === "INPUT") {
+        e.preventDefault();
         opts[0]?.click();
+        return;
+      }
       if (j < 0 && !["ArrowUp", "ArrowDown"].includes(e.key)) return;
       const next = {
         ArrowLeft: j - 1,
@@ -429,6 +580,7 @@ export function mount(
     root.querySelector(".tabs").classList.toggle("second", wake);
     $("chatTab").tabIndex = wake ? -1 : 0;
     $("wakeTab").tabIndex = wake ? 0 : -1;
+    $("deck").hidden = wake;
     $("chat").hidden = wake;
     $("wake").hidden = !wake;
     $("chatTab").setAttribute("aria-selected", String(!wake));
@@ -462,7 +614,7 @@ export function mount(
       );
       if (name !== "settings") force = true;
     } catch (e) {
-      notify(e.message);
+      notify(e.message, "error");
     } finally {
       busy = false;
     }
@@ -497,9 +649,11 @@ export function mount(
       !dirty ||
       !target?.supportedReasoningEfforts.includes($("effort").value);
     $("applyConfig").classList.toggle("dirty", !$("applyConfig").disabled);
+    $("applyConfig").title = t(saving ? "正在保存" : !$("applyConfig").disabled ? "应用到下轮" : "暂无待应用的更改", "Apply to next turn");
     $("model").disabled = saving || !topic || !list.length;
     $("effort").disabled = $("model").disabled || !target;
     $("autoConfig").disabled = saving || !current?.pinned;
+    syncSlider();
   }
   function renderEffort(preferred) {
     const model = snapshot?.models?.models?.find(
@@ -559,7 +713,7 @@ export function mount(
                 : ""),
       );
     } catch (e) {
-      if (gen === generation) notify(e.message);
+      if (gen === generation) notify(e.message, "error");
     } finally {
       saving = false;
       if (String(snapshot.conversation) === topic) renderConfig(snapshot);
@@ -587,7 +741,7 @@ export function mount(
           : "未获取到可用模型",
       );
     } catch (e) {
-      if (gen === generation) notify(e.message);
+      if (gen === generation) notify(e.message, "error");
     } finally {
       saving = false;
       if (String(snapshot.conversation) === topic) renderConfig(snapshot);
@@ -606,18 +760,17 @@ export function mount(
       if (!block) {
         block = div(
           "gauge " + (index ? "blue" : "mint"),
-          ring(0),
           div(
             "numbers",
-            div("line", span("", key + t(" 额度", " quota")), el("b")),
+            div("line", span("", key + t(" 剩余", " left")), el("b")),
             el("small"),
           ),
         );
         $("quota").append(block);
       }
-      block
-        .querySelector("circle:nth-child(2)")
-        .setAttribute("stroke-dasharray", (remain || 0) + " 100");
+      block.classList.toggle("empty-quota", remain === null);
+      block.classList.toggle("depleted", remain === 0);
+      block.style.setProperty("--pct", (remain ?? 0) + "%");
       block.querySelector("b").textContent =
         remain === null ? "—" : remain + "%";
       const seconds = Math.max(
@@ -670,6 +823,7 @@ export function mount(
     topic = next;
     $("feedback").replaceChildren();
     $("topic").disabled = true;
+    syncSlider();
     if (isManual) manualPicked = true;
     draft = false;
     closeRename();
@@ -894,6 +1048,7 @@ export function mount(
       live,
       job?.model,
       job?.effort,
+      job?.sender_model, job?.sender_effort,
       card.manual,
     ]);
     if (!card.dirty && card.signature === signature && !card.deferred) return;
@@ -906,20 +1061,31 @@ export function mount(
     const open =
       card.manual ??
       (live || ((reading || copying) && card.node.classList.contains("open")));
-    const model = job?.model || card.model || "未知";
-    const effort = job?.effort || card.effort;
-    const label =
-      model +
-      (effort
-        ? " · " + effort
-        : card.direction === "agy_to_codex"
-          ? " · 未知"
-          : "");
+    // j.meta.model and j.meta.effort always describe the receiving agent.
+    const receiver = card.direction === "agy_to_codex" ? "Codex" :
+      card.direction === "codex_to_agy" ? "Antigravity" : null;
+    const replying = receiver ? card.author === receiver : card.kind !== "prompt";
+    const model = replying ? job?.model || card.model :
+      card.senderModel || job?.sender_model;
+    let effort = replying ? job?.effort || card.effort :
+      card.senderEffort || job?.sender_effort;
+    // Some Gemini model IDs encode the level. Retain the exact ID in the footer.
+    const gemini = card.author === "Antigravity" &&
+      model?.match(/^(gemini-.+)-(low|medium|high|xhigh|max|ultra)$/i);
+    if (gemini && !effort) effort = gemini[2];
+    const missing = t("未知", "Unknown");
+    const label = (model || t("模型未知","Model unknown")) + " · " +
+      (effort || t("强度未知","Effort unknown"));
     if (card.tag.title !== label) {
-      card.tag.textContent = label.replace(/^gpt-\d+(?:\.\d+)?-/, "");
+      const compact = (gemini ? gemini[1] : model || "")
+        .replace(/^gpt-(\d+(?:\.\d+)?)-/i, "$1 ")
+        .replace(/^gemini-(\d+(?:\.\d+)?)-/i, "Gemini $1 ");
+      card.tag.textContent = !model && !effort ? t("模型未知", "Model unknown") :
+        (compact || missing) + " · " + (effort || missing);
       card.tag.dataset.level = effort || "";
       card.tag.title = label;
       card.full.textContent = label;
+      card.full.title = label;
     }
     card.node.classList.toggle("live", live);
     if (!live) card.node.classList.remove("hot");
@@ -944,6 +1110,22 @@ export function mount(
     }
   }
 
+  function eventTime(seconds) {
+    const time = el("time", null, "when");
+    const date = new Date(seconds * 1000);
+    if (seconds == null || !Number.isFinite(date.getTime())) {
+      time.textContent = "—";
+      return time;
+    }
+    const pad = n => String(n).padStart(2, "0");
+    const year = date.getFullYear();
+    const day = (year === new Date().getFullYear() ? "" : year + "/") +
+      pad(date.getMonth()+1) + "/" + pad(date.getDate());
+    time.dateTime = date.toISOString();
+    time.title = date.toLocaleString();
+    time.append(span("", day), " ", span("", pad(date.getHours())+":"+pad(date.getMinutes())));
+    return time;
+  }
   function createCard(e) {
     const node = el("article", null, e.author === "Antigravity" ? "ag" : "cx");
     node.dataset.author = e.author;
@@ -953,6 +1135,11 @@ export function mount(
       node,
       jobId: e.job_id,
       direction: e.direction,
+      author: e.author,
+      senderModel: e.sender_model,
+      senderEffort: e.sender_effort,
+      created: Number(e.created) || 0,
+      seq: Number(e.seq) || 0,
       model: e.model,
       effort: e.effort,
       text: "",
@@ -964,19 +1151,13 @@ export function mount(
     };
     const head = div(
       "cardhead",
-      span("avatar", agent(e.author === "Antigravity", 16)),
+      span("avatar", agent(e.author === "Antigravity", e.author === "Antigravity" ? 18 : 24)),
       el("b", e.type === "error" ? "异常" : e.author),
       card.tag,
-      span(
-        "when",
-        new Date(e.created * 1000).toLocaleTimeString("en-GB", {
-          hour: "2-digit",
-          minute: "2-digit",
-        }),
-      ),
+      eventTime(e.created),
       ic("ChevronDown", 14),
     );
-    head.title = new Date(e.created * 1000).toLocaleString();
+    head.title = head.querySelector("time").title;
     card.toggle = button(
       "",
       () => {
@@ -999,13 +1180,22 @@ export function mount(
     card.count.className = "chars";
     inner.append(
       card.content,
-      div("meta", ic("Box", 13), card.full, card.count),
+      div("meta", modelMark(13), card.full, card.count),
     );
     card.fold.id = "body-" + bubbles.size;
     card.toggle.setAttribute("aria-controls", card.fold.id);
     card.fold.append(inner);
     node.append(card.toggle, card.fold);
-    $("messages").append(node);
+    // Insert once by creation time, breaking same-second ties with event sequence.
+    const feed = $("messages");
+    let ref = feed.firstElementChild;
+    node.dataset.created = card.created;
+    node.dataset.seq = card.seq;
+    while (ref && (+ref.dataset.created > card.created ||
+      (+ref.dataset.created === card.created && +ref.dataset.seq > card.seq))) {
+      ref = ref.nextElementSibling;
+    }
+    feed.insertBefore(node, ref);
     return card;
   }
 
@@ -1021,18 +1211,12 @@ export function mount(
 
   function renderMessages(data) {
     const jobs = new Map(data.jobs.map((j) => [j.id, j]));
-    const nearBottom =
-      document.documentElement.scrollHeight -
-        window.scrollY -
-        window.innerHeight <
-      100;
     const firstLoad = !bubbles.size;
     if (
       data.events.length ||
       (firstLoad && $("messages").textContent.includes("加载协作记录中"))
     )
       $("messages").querySelector(".empty")?.remove();
-    let streaming = false;
     for (const e of data.events) {
       if (e.type === "status") {
         jobPhases.set(e.job_id, e.body);
@@ -1050,12 +1234,8 @@ export function mount(
       card.text = e.type === "delta" ? card.text + e.body : e.body;
       card.kind = e.type;
       card.dirty = true;
-      if (
-        e.type === "delta" &&
-        card.manual !== false &&
-        jobs.get(e.job_id)?.status === "running"
-      )
-        streaming = true;
+      if (e.sender_model) card.senderModel = e.sender_model;
+      if (e.sender_effort) card.senderEffort = e.sender_effort;
     }
     for (const card of bubbles.values()) updateCard(card, jobs.get(card.jobId));
     const count = bubbles.size + t(" 条消息", " messages");
@@ -1066,16 +1246,8 @@ export function mount(
       $("messages").replaceChildren(
         el("div", "当前主题暂无对话记录。", "empty"),
       );
-    if (
-      !english &&
-      !popup &&
-      !draft &&
-      $("renameRow").hidden &&
-      getSelection().isCollapsed &&
-      nearBottom &&
-      (firstLoad || streaming)
-    )
-      window.scrollTo({ top: document.documentElement.scrollHeight });
+    if (firstLoad && data.events.length && !english && !popup)
+      window.scrollTo({top:0});
   }
 
   function progressLabel(j) {
@@ -1305,7 +1477,7 @@ export function mount(
         if (gen === generation) cursor = data.cursor;
       }
     } catch (e) {
-      if (gen === generation) notify(e.message);
+      if (gen === generation) notify(e.message, "error");
     } finally {
       setTimeout(poll, 1200);
     }
@@ -1345,7 +1517,7 @@ export function mount(
           : "已恢复默认 topic 名称",
       );
     } catch (e) {
-      if (gen === generation) notify(e.message);
+      if (gen === generation) notify(e.message, "error");
     } finally {
       busy = false;
       $("saveRename").disabled = false;
@@ -1381,7 +1553,7 @@ export function mount(
       resetTopicView();
       notify("已删除该对话条目");
     } catch (e) {
-      if (gen === generation) notify(e.message);
+      if (gen === generation) notify(e.message, "error");
     } finally {
       busy = false;
     }
@@ -1446,7 +1618,7 @@ export function mount(
       setInterval(quota, 1000);
     })
     .catch((e) => {
-      notify(e.message);
+      notify(e.message, "error");
     });
 
   return { poll, applyToolTarget, notify, render };

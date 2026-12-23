@@ -75,6 +75,40 @@ try {
     };
     for (const width of [320, 360, 390, 424, 600]) {
       await page.setViewportSize({ width, height: 620 });
+      // Keep D1 branding, D2 input and the avatar rail in the live, narrow sidebar.
+      assert.equal(await ui.locator(".insignia .fold").count(), 1);
+      assert(await ui.evaluate(() => [...document.querySelectorAll(".feed article")].every(a => {
+        const icon = a.querySelector(".avatar").getBoundingClientRect();
+        const card = a.getBoundingClientRect();
+        const spine = getComputedStyle(a, "::before");
+        return icon.left >= 0 && icon.right < card.left && (!a.nextElementSibling ||
+          Math.abs(card.x + parseFloat(spine.left) - icon.x - icon.width / 2) < 1);
+      })));
+      const labels = ui.locator(".tick-labels");
+      const box = await labels.boundingBox();
+      const x = i => box.x + box.width * (i + 0.5) / 6;
+      const y = box.y + 12;
+      const efforts = ["low", "medium", "high", "xhigh", "max", "ultra"];
+      await page.mouse.move(x(0), y);
+      await page.mouse.down();
+      for (const [index, level] of efforts.entries()) {
+        await page.mouse.move(x(index), y, { steps: 4 });
+        assert.equal(await ui.innerText("#effort"), level);
+        assert.equal(await ui.getAttribute("#effortSlider", "aria-valuetext"), level);
+        assert.equal(await ui.innerText(".tick[aria-pressed=true]"), level);
+        assert(await ui.evaluate(() => document.body.scrollWidth <= innerWidth));
+      }
+      await page.mouse.up();
+      await page.keyboard.press("ArrowLeft");
+      assert.equal(await ui.innerText("#effort"), "max");
+      if (width === 320) {
+        await wait();
+        assert.equal(await ui.innerText("#effort"), "max");
+        assert.equal(await page.evaluate(() => f.data.topics[0].effective_effort), "high");
+      }
+      await ui.click(".tick:nth-child(3)");
+      assert.equal(await ui.innerText("#effort"), "high");
+
       for (const id of ["topic", "model", "effort"]) {
         await ui.click("#" + id);
         await ui.waitForSelector(".menu.shown");
@@ -133,8 +167,9 @@ try {
       await ui
         .locator(".dirty")
         .evaluate((x) => getComputedStyle(x).backgroundColor),
-      theme === "dark" ? "rgb(241, 243, 245)" : "rgb(24, 27, 32)",
+      "rgb(213, 252, 78)",
     );
+    assert.equal(await ui.locator(".tick:disabled").count(), 3);
     await ui.click("#applyConfig");
     await ui.waitForSelector(".toast");
     await ui.click(".toast button");
@@ -197,6 +232,7 @@ try {
     await ui.waitForSelector(".confirm-menu");
     await page.keyboard.press("Escape");
     await ui.click("#wakeTab");
+    assert(await ui.isHidden("#deck"));
     await ui.click("#recent");
     await page.keyboard.press("Escape");
     await ui.click("#reserve");
@@ -206,6 +242,7 @@ try {
     await wait();
     assert.equal(await ui.locator(".queue").count(), 0);
     await ui.click("#chatTab");
+    assert(await ui.isVisible("#deck"));
     await ui.click("#topic");
     await ui.locator(".choices button").nth(1).click();
     await wait();
