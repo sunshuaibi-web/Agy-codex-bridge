@@ -14,7 +14,7 @@ import uuid
 from contextlib import closing
 
 from bridge_env import resolve_cwd,CONFIG,HIDDEN,build_env,find_codex_exe,log_err
-from codex_client import Client,cli_command,quota_valid,WINDOWS
+from codex_client import Client,cli_command,cli_events,quota_valid,WINDOWS
 from store import Store,PROMPTS,pid_dead
 
 BASE=Path(os.environ.get("CODEX_HOME",Path.home()/".codex"))
@@ -278,7 +278,7 @@ def deliver(store,w,q,now,client=None,owner_call=None):
                 return
             cmd=cli_command(w["cwd"],w["access"],"-",tid,**store.wake_config(tid,w["interrupted_turn_id"]))
             p=subprocess.run(cmd,input=w["prompt"].encode(),creationflags=HIDDEN,cwd=w["cwd"],env=build_env(),capture_output=True,timeout=1200)
-            if p.returncode==0 and any(json.loads(x).get("type")=="turn.completed" for x in p.stdout.splitlines() if x.startswith(b"{")):
+            if p.returncode==0 and any(x.get("type")=="turn.completed" and not x.get("error") for x in cli_events(p.stdout.splitlines())):
                 status="completed"
     finally:
         store.execute("UPDATE wakeups SET status=?,updated=? WHERE id=?",(status,time.time(),w["id"]))
@@ -310,7 +310,8 @@ def warmup(store,client,manual=False,clock=None):
             inserted=db.execute("INSERT OR IGNORE INTO settings VALUES (?,?)",("warmup/"+day,'"checking"')).rowcount
         if not inserted:
             return "already_checked"
-    if not warmup_allowed(client.quota(True),clock.timestamp()):
+    quota=client.quota(True)
+    if not warmup_allowed(quota,time.time()):
         return "skipped"
     cwd=resolve_cwd(None)
     cmd=cli_command(cwd,"read-only","-",ephemeral=True)

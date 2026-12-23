@@ -1,5 +1,6 @@
 """Durable bridge data. Each transaction owns its SQLite connection."""
 import contextlib
+import hashlib
 import datetime as dt
 import json
 import os
@@ -29,6 +30,9 @@ CREATE INDEX IF NOT EXISTS events_cursor ON events(conversation,seq);
 CREATE TABLE IF NOT EXISTS wakeups(id INTEGER PRIMARY KEY,thread_id TEXT,interrupted_turn_id TEXT,cwd TEXT,
  access TEXT,prompt TEXT,resets_at INTEGER,status TEXT,check_result TEXT,owner INTEGER,updated REAL,
  UNIQUE(thread_id,interrupted_turn_id));
+CREATE TABLE IF NOT EXISTS request_tombstones(digest TEXT PRIMARY KEY,expires REAL NOT NULL);
+CREATE INDEX IF NOT EXISTS tombstone_expiry ON request_tombstones(expires);
+CREATE TABLE IF NOT EXISTS pending_replies(token TEXT PRIMARY KEY,job_id TEXT NOT NULL,pid INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT);
 """
 def packed(value):
@@ -47,11 +51,14 @@ class Store:
             db.execute("PRAGMA journal_mode=WAL")
             db.executescript(SCHEMA)
             db.execute("BEGIN IMMEDIATE")
-            for table,columns in {"conversations":["codex_prefs","agy_conversation_id","display_name"],"jobs":["meta","abort_reason","partial_reply","usage","usage_source"]}.items():
+            for table,columns in {"conversations":["codex_prefs","agy_conversation_id","display_name","session_uid"],"jobs":["meta","abort_reason","partial_reply","usage","usage_source"]}.items():
                 existing={r["name"] for r in db.execute(f"PRAGMA table_info({table})")}
                 for column in columns:
                     if column not in existing:
                         db.execute(f"ALTER TABLE {table} ADD COLUMN {column} TEXT")
+            db.execute("UPDATE conversations SET session_uid=lower(hex(randomblob(16))) WHERE session_uid IS NULL")
+            db.execute("CREATE UNIQUE INDEX IF NOT EXISTS session_identity ON conversations(session_uid)")
+            db.execute("DELETE FROM request_tombstones WHERE expires<=?",(time.time(),))
             job_columns={r["name"] for r in db.execute("PRAGMA table_info(jobs)")}
             for column in ("started_at","duration_sec","last_event_ts"):
                 if column not in job_columns:
@@ -91,27 +98,80 @@ class Store:
     def set(self,key,value):
         self.execute("INSERT OR REPLACE INTO settings VALUES (?,?)",(key,packed(value)))
     @staticmethod
+    def ensure_topic(db,cwd,topic):
+        # Keep a high-water mark across deletions without rebuilding a live SQLite table.
+        db.execute("""INSERT OR IGNORE INTO conversations(id,cwd,topic,session_uid)
+            SELECT max(coalesce((SELECT max(id) FROM conversations),0),
+                       coalesce((SELECT CAST(value AS INTEGER) FROM settings WHERE key='deleted_highwater'),0))+1,
+                   ?,?,lower(hex(randomblob(16)))""",(cwd,topic))
+        return db.execute("SELECT id FROM conversations WHERE cwd=? AND topic=?",(cwd,topic)).fetchone()[0]
+
+    @staticmethod
     def bind(db,row):
         col=row["direction"]
         if col not in DIRECTIONS:
             raise ValueError("invalid binding direction")
-        db.execute(f"INSERT INTO conversations(cwd,topic,{col}) VALUES (?,?,?) ON CONFLICT(cwd,topic) DO UPDATE SET {col}=excluded.{col}",
-                   (row["cwd"],row["topic"],packed(row)))
+        cid=Store.ensure_topic(db,row["cwd"],row["topic"])
+        db.execute(f"UPDATE conversations SET {col}=? WHERE id=?",(packed(row),cid))
+
+    def delete_topic(self,cid,uid):
+        with self.db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if not db.execute("SELECT 1 FROM conversations WHERE id=? AND session_uid=?",(cid,uid)).fetchone():
+                raise ValueError("会话已变化，请重新打开面板")
+            if db.execute("""SELECT 1 FROM jobs WHERE conversation=? AND
+                    (status IS NULL OR status NOT IN ('completed','failed','cancelled'))""",(cid,)).fetchone():
+                raise ValueError("有未结束或交付未知的任务，请先核对或取消")
+            for row in db.execute("""SELECT p.* FROM pending_replies p JOIN jobs j ON j.id=p.job_id
+                                     WHERE j.conversation=?""",(cid,)).fetchall():
+                if not pid_dead(row["pid"]):
+                    raise ValueError("仍有待回执任务，请待回执返回后再删除")
+                db.execute("DELETE FROM pending_replies WHERE token=?",(row["token"],))
+            # Match the interrupted Codex turn, never all reservations sharing a thread.
+            related="""EXISTS (SELECT 1 FROM jobs j WHERE j.conversation=? AND j.direction='agy_to_codex'
+                AND j.thread_id=wakeups.thread_id AND j.turn_id=wakeups.interrupted_turn_id)"""
+            if db.execute("SELECT 1 FROM wakeups WHERE status IN ('dispatching','needs_check') AND "+related,(cid,)).fetchone():
+                raise ValueError("预约投递中或交付未知，请先核对")
+            # Retain the unique turn marker so discovery cannot recreate a cancelled reservation.
+            now=time.time()
+            db.execute("""UPDATE wakeups SET status='cancelled',prompt=NULL,owner=NULL,updated=?
+                          WHERE status='waiting' AND """+related,(now,cid))
+            db.execute("DELETE FROM request_tombstones WHERE expires<=?",(now,))
+            db.executemany("INSERT OR REPLACE INTO request_tombstones VALUES (?,?)",
+                ((self.digest(r[0]),now+7*86400) for r in db.execute(
+                    "SELECT request_id FROM jobs WHERE conversation=? AND request_id IS NOT NULL",(cid,))))
+            db.execute("""INSERT INTO settings VALUES ('deleted_highwater',?)
+                ON CONFLICT(key) DO UPDATE SET value=max(CAST(value AS INTEGER),excluded.value+0)""",(str(cid),))
+            db.execute("DELETE FROM events WHERE conversation=?",(cid,))
+            db.execute("DELETE FROM jobs WHERE conversation=?",(cid,))
+            db.execute("DELETE FROM conversations WHERE id=?",(cid,))
+
+    @staticmethod
+    def digest(key):
+        return hashlib.sha256(str(key).encode()).hexdigest()
+
     def binding(self,col,cwd,topic):
         if col not in DIRECTIONS:
             raise ValueError(col)
         rows=self.rows(f"SELECT {col} AS v FROM conversations WHERE cwd=? AND topic=?",(cwd,topic))
         return json.loads(rows[0]["v"]) if rows and rows[0]["v"] else {}
-    def submit(self,direction,args,cwd,topic,access):
+    def submit(self,direction,args,cwd,topic,access,receipt=None):
         sig=packed([direction,args,cwd,access])
         key=args.get("request_id") or str(uuid.uuid4())
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
+            def register(jid,new):
+                if receipt:
+                    db.execute("INSERT INTO pending_replies VALUES (?,?,?)",(receipt,jid,os.getpid()))
+                return jid,new
+            if db.execute("SELECT 1 FROM request_tombstones WHERE digest=? AND expires>?",
+                          (self.digest(key),time.time())).fetchone():
+                raise ValueError("该 request_id 对应的会话已删除，已阻止重复投递，请核对原请求")
             old=db.execute("SELECT * FROM jobs WHERE request_id=?",(key,)).fetchone()
             if old:
                 if old["signature"]!=sig:
                     raise ValueError("request_id 已用于不同参数")
-                return old["id"],False
+                return register(old["id"],False)
             window=args.get("agy_conversation_id") if direction=="agy_to_codex" else None
             if window:
                 window=str(uuid.UUID(window))
@@ -124,8 +184,7 @@ class Store:
                     conflict=db.execute("SELECT agy_conversation_id FROM conversations WHERE cwd=? AND topic=?",(cwd,topic)).fetchone()
                     if conflict and (args.get("new_session") or conflict[0]):
                         topic=topic+"-"+uuid.uuid4().hex[:10]
-            db.execute("INSERT OR IGNORE INTO conversations(cwd,topic) VALUES (?,?)",(cwd,topic))
-            cid=db.execute("SELECT id FROM conversations WHERE cwd=? AND topic=?",(cwd,topic)).fetchone()[0]
+            cid=self.ensure_topic(db,cwd,topic)
             if window:
                 db.execute("UPDATE conversations SET agy_conversation_id=? WHERE id=?",(window,cid))
             jid=str(uuid.uuid4())
@@ -133,7 +192,7 @@ class Store:
                        (jid,key,sig,cid,direction,access,os.getpid(),time.time()))
             db.execute("INSERT INTO events(job_id,conversation,direction,author,type,item_id,body,created) VALUES (?,?,?,?,?,?,?,?)",
                        (jid,cid,direction,"Antigravity" if direction=="agy_to_codex" else "Codex","prompt","prompt",args["prompt"],time.time()))
-            return jid,True
+            return register(jid,True)
     def started(self,jid,tid,receipt):
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")

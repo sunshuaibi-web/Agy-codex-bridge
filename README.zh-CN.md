@@ -57,6 +57,14 @@
 python doctor.py
 ```
 
+若 PowerShell 限制运行脚本，无需更改执行策略。直接使用下列 Python 入口，复用仓库内置面板，不编译前端、不注册计划任务。
+
+```powershell
+python setup_bridge.py --dry-run
+python setup_bridge.py
+python doctor.py
+```
+
 重启两端客户端，让 Antigravity **打开双 Agent 实时对话面板**。在不含敏感信息的项目里试一轮。
 
 > 请让 Codex 只读审阅当前项目的重试逻辑。使用当前项目目录和主题 retry-review，给出影响最大的失败场景及一个验证测试，不改文件。
@@ -103,7 +111,8 @@ tool_timeout_sec = 180
 | `AGY_CODEX_BRIDGE_DEFAULT_CWD` | 上述目录下的 `workspace/` |
 | `CODEX_CLI_PATH`、`AGY_CLI_PATH` | 可指定可执行文件绝对路径，默认查找 PATH 和支持的 Codex Desktop 安装位置 |
 | `AGY_CODEX_BRIDGE_AGY_MODEL` | 反向默认模型，可用 `list_antigravity_models` 核对可用性 |
-| `AGY_CODEX_BRIDGE_PROXY` | 默认不指定代理。仅使用可信且地址中不含凭据的代理 |
+| `AGY_CODEX_BRIDGE_PROXY` | 默认沿用进程已有的 HTTP_PROXY、HTTPS_PROXY、ALL_PROXY、NO_PROXY 环境变量。指定代理后仍保留 NO_PROXY |
+| `AGY_CODEX_BRIDGE_MODEL_PROVIDER` / `AGY_CODEX_BRIDGE_FORCED_LOGIN_METHOD` | 可选，默认沿用 Codex 本机配置。桥接不会转发任意 API 密钥 |
 
 可选执行 `.\install.ps1 -InstallWakeupTask` 注册当前用户登录任务。自动检测、每日预热和接电防休眠均默认关闭，在额度与唤醒页分别开启。预热会真实调用模型。也可以前台运行 `python wakeup_daemon.py run`。
 
@@ -135,6 +144,7 @@ node site/check.mjs
 
 - 双向默认只读，按任务显式授权写入。正向常驻 Codex app-server 和反向 `agy` CLI 分别保留原生会话。跨模型切换可能增加未缓存输入。
 - 隐藏面板后后台任务照常运行。续跑预览不会发起投递。遇到 `needs_check`，先核对原 `request_id` 和原线程。
+- 删除会话会取消对应的待执行预约。请求 ID 的摘要用于防止重复投递，有效期 7 天。
 - 可选 5h 续跑须经过重置和缓冲、双窗口新鲜额度、线程及权限核验。桌面队列使用原生设置。倒计时归零仍需重读额度。
 - 桥接历史留在本机。已登录的客户端仍会向服务商发送推理请求。[安全说明](SECURITY.md) · [架构](docs/architecture.md) · [MIT 许可](LICENSE)
 

@@ -8,6 +8,7 @@ import subprocess
 import sys
 import threading
 import time
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
@@ -303,10 +304,11 @@ CODEX_TOOLS.extend([
     tool("open_bridge_panel",{
              "view":{"type":"string","enum":["dialogue","wake"],"description":"可选：默认打开页签（dialogue=实时对话，wake=额度与唤醒）"},
              "agy_conversation_id":{"type":"string","description":"可选：当前 Antigravity 对话窗口 UUID；传入后面板自动定向到该窗口绑定的 Codex 会话"},
-             "topic":{"type":"string","description":"可选：显式指定要展示的 topic 或会话 ID"},
+             "topic":{"type":"string","description":"可选：精确主题名"},
+             "conversation_id":{"type":"integer"},
          },meta=pane,
          desc="打开或定向更新右侧「双 Agent 实时对话」或「Codex 额度与唤醒」交互面板。传入当前对话的 agy_conversation_id 可让该对话的侧边面板自动锁定其绑定的 Codex 线程。"),
-    tool("panel_poll",{"topic":string,"cursor":{"type":"integer"},"force_quota":{"type":"boolean"},"agy_conversation_id":string},meta=app_only,
+    tool("panel_poll",{"conversation_id":{"type":"integer"},"topic":string,"cursor":{"type":"integer"},"force_quota":{"type":"boolean"},"agy_conversation_id":string},meta=app_only,
          desc="供前端面板轮询的内部零 Token 聚合接口。"),
     tool("panel_action",{"action":string,"payload":{"type":"object"}},["action"],app_only,
          desc="供前端面板执行设置保存、预约/取消续跑、立即预热或取消任务的内部接口。"),
@@ -350,7 +352,7 @@ class Bridge:
                     abort_reason=coalesce(abort_reason,'error'),duration_sec=max(0,last_event_ts-started_at)
                     WHERE id=? AND owner=? AND status IN ('queued','running','stopping')""",
                     ("原进程已退出，待核对\n"+partial,partial,row["id"],row["owner"]))
-    def submit(self,args):
+    def submit(self,args,receipt=None):
         if int(os.environ.get("AGY_CODEX_BRIDGE_DEPTH","0")):
             raise PermissionError("已拦截递归互调")
         if not isinstance(args.get("prompt"),str) or not args["prompt"].strip():
@@ -364,7 +366,7 @@ class Bridge:
         allowed=("read-only","full","workspace-write") if self.mode=="codex" else ("read-only","write")
         if access not in allowed:
             raise ValueError("不支持的 access")
-        jid,new=self.store.submit(DIRECTIONS[self.mode],args,cwd,topic,access)
+        jid,new=self.store.submit(DIRECTIONS[self.mode],args,cwd,topic,access,receipt)
         if new:
             self.work.submit(self.run,jid,args)
         return jid
@@ -449,15 +451,17 @@ class Bridge:
         threading.Thread(target=worker,daemon=True).start()
     def panel(self,args):
         s=self.store
-        topics=s.rows("""SELECT c.id,c.topic,c.display_name,c.agy_conversation_id,c.cwd,c.codex,c.codex_prefs,max(e.seq) last
+        topics=s.rows("""SELECT c.id,c.session_uid,c.topic,c.display_name,c.agy_conversation_id,c.cwd,c.codex,c.codex_prefs,max(e.seq) last
             FROM conversations c LEFT JOIN events e ON e.conversation=c.id
             GROUP BY c.id ORDER BY last DESC,c.id DESC""")
         key=str(args.get("topic") or "")
         win=str(args.get("agy_conversation_id") or "").strip().lower()
-        scope=next((c for c in topics if str(c["id"])==key or c["topic"]==key),None)
-        if not scope and win:
+        explicit=args.get("conversation_id")
+        scope=next((c for c in topics if c["id"]==explicit),None) if explicit is not None else next(
+            (c for c in topics if c["topic"]==key),None)
+        if explicit is None and not scope and win:
             scope=next((c for c in topics if str(c.get("agy_conversation_id") or "").lower()==win),None)
-        if not scope and topics and not key:
+        if explicit is None and not scope and topics and not key:
             scope=topics[0]
         cid=scope["id"] if scope else -1
         catalogs={}
@@ -493,6 +497,9 @@ class Bridge:
     def action(self,a):
         action=a["action"]
         p=a.get("payload") or {}
+        uid=p.get("session_uid")
+        if action in {"set_topic_config","delete_conversation","rename_conversation"} and not uid:
+            raise ValueError("缺少会话标识，请重新打开面板")
         if action=="preview_wakeup":
             s=self.store
             rows=s.rows("SELECT * FROM wakeups WHERE id=? AND status='waiting'",(int(p["id"]),))
@@ -529,21 +536,23 @@ class Bridge:
                 rows=self.store.rows("SELECT cwd FROM conversations WHERE id=?",(int(p["conversation_id"]),))
                 if rows:
                     cwd=rows[0]["cwd"]
-            self.store.execute("DELETE FROM settings WHERE key LIKE 'model_catalog/%'")
             cat=self.client.models(force=True,cwd=cwd,wait=True)
-            if cat.get("error") and not cat.get("models"):
-                raise RuntimeError(cat["error"])
-            return {"ok":True,"models":[m.get("displayName") or m["id"] for m in cat.get("models",[])]}
+            if cat.get("error"):
+                if not cat.get("models"):
+                    raise RuntimeError("模型目录刷新失败，暂无可用缓存")
+                stamp=dt.datetime.fromtimestamp(cat["observed"]).strftime("%Y-%m-%d %H:%M") if cat.get("observed") else "时间未知"
+                raise RuntimeError(f"模型目录刷新失败，已保留上次读数（{stamp}）")
+            return {"ok":True,"observed":cat.get("observed"),"models":[m.get("displayName") or m["id"] for m in cat.get("models",[])]}
         if action=="set_topic_config":
             cid=int(p["conversation_id"])
-            row=self.store.rows("SELECT cwd,codex FROM conversations WHERE id=?",(cid,))
+            row=self.store.rows("SELECT cwd,codex FROM conversations WHERE id=? AND session_uid=?",(cid,uid))
             if not row:
                 raise ValueError("会话不存在")
             values={k:p[k] for k in ("model","effort") if p.get(k)}
             catalog=self.client.models(cwd=row[0]["cwd"],wait=bool(values))
             bound=json.loads(row[0]["codex"] or "{}")
             cfg=resolve_config(catalog,values,{},bound.get("baseline",bound),bool(values))
-            if not self.store.execute("UPDATE conversations SET codex_prefs=? WHERE id=?",(packed(dict(values,updated_at=now_iso())) if values else None,cid)):
+            if not self.store.execute("UPDATE conversations SET codex_prefs=? WHERE id=? AND session_uid=?",(packed(dict(values,updated_at=now_iso())) if values else None,cid,uid)):
                 raise ValueError("会话不存在")
             return cfg
         if action=="settings":
@@ -569,19 +578,11 @@ class Bridge:
         elif action=="rename_conversation":
             cid=int(p["conversation_id"])
             name=re.sub(r"\s+"," ",str(p.get("display_name") or "")).strip()[:80]
-            if not self.store.execute("UPDATE conversations SET display_name=? WHERE id=?",(name or None,cid)):
+            if not self.store.execute("UPDATE conversations SET display_name=? WHERE id=? AND session_uid=?",(name or None,cid,uid)):
                 raise ValueError("该对话条目不存在或已删除")
             return {"ok":True,"display_name":name}
         elif action=="delete_conversation":
-            cid=int(p["conversation_id"])
-            with self.store.db() as db:
-                db.execute("BEGIN IMMEDIATE")
-                if db.execute("SELECT 1 FROM jobs WHERE conversation=? AND status IN ('queued','running','stopping') LIMIT 1",(cid,)).fetchone():
-                    raise ValueError("该主题仍有运行中的任务，请先取消后再删除")
-                db.execute("DELETE FROM events WHERE conversation=?",(cid,))
-                db.execute("DELETE FROM jobs WHERE conversation=?",(cid,))
-                if not db.execute("DELETE FROM conversations WHERE id=?",(cid,)).rowcount:
-                    raise ValueError("该对话条目不存在或已删除")
+            self.store.delete_topic(int(p["conversation_id"]),uid)
         else:
             raise ValueError("未知操作")
         return {"ok":True}
@@ -610,13 +611,15 @@ class Bridge:
             out={"view":view}
             win=str(a.get("agy_conversation_id") or "").strip().lower()
             topic_arg=str(a.get("topic") or "").strip()
-            if win:
+            if a.get("conversation_id") is not None:
+                out["conversation_id"]=int(a["conversation_id"])
+            elif win:
                 out["agy_conversation_id"]=win
                 rows=self.store.rows("SELECT id FROM conversations WHERE lower(agy_conversation_id)=? ORDER BY id DESC LIMIT 1",(win,))
                 if rows:
                     out["conversation_id"]=rows[0]["id"]
             if "conversation_id" not in out and topic_arg:
-                rows=self.store.rows("SELECT id FROM conversations WHERE CAST(id AS TEXT)=? OR topic=? ORDER BY id DESC LIMIT 1",(topic_arg,topic_arg))
+                rows=self.store.rows("SELECT id FROM conversations WHERE topic=? ORDER BY id DESC LIMIT 1",(topic_arg,))
                 if rows:
                     out["conversation_id"]=rows[0]["id"]
             return out
@@ -691,6 +694,23 @@ def tool_result(value,error=False):
         out["structuredContent"]=value
     return out
 
+def poll_pending(store,pending,send):
+    for rid,(jid,frame,deadline,token) in list(pending.items()):
+        try:
+            job=store.job(jid)
+            if job["status"] not in FINAL and time.monotonic()<deadline:
+                continue
+            result=finish_result(job)
+        except Exception:
+            result=tool_result(f"无法读取任务 job_id={jid}，请核对原 request_id，勿重复投递",True)
+        try:
+            send(rid,frame,result)
+            store.execute("DELETE FROM pending_replies WHERE token=?",(token,))
+        except Exception as exc:
+            log_err(f"任务回执异常 {jid}: {type(exc).__name__}")
+        finally:
+            pending.pop(rid,None)
+
 def serve(mode):
     b=Bridge(mode)
     pending={}
@@ -703,19 +723,16 @@ def serve(mode):
     def poll():
         while not b.stop.wait(.12):
             with guard:
-                for rid,(jid,frame,deadline) in list(pending.items()):
-                    job=b.store.job(jid)
-                    if job["status"] in FINAL or time.monotonic()>=deadline:
-                        send(rid,frame,finish_result(job))
-                        del pending[rid]
+                poll_pending(b.store,pending,send)
     def process(msg,frame,received):
         rid=msg["id"]
         try:
             p=msg.get("params",{})
             if msg["method"]=="tools/call" and p.get("name")=="ask_"+mode:
-                jid=b.submit(p.get("arguments",{}))
+                token=uuid.uuid4().hex
+                jid=b.submit(p.get("arguments",{}),receipt=token)
                 with guard:
-                    pending[rid]=(jid,frame,received+b.wait)
+                    pending[rid]=(jid,frame,received+b.wait,token)
             else:
                 send(rid,frame,b.rpc(msg))
         except Exception as exc:

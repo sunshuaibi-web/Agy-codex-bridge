@@ -1,4 +1,5 @@
 import uuid
+import json
 import glob
 import os
 import re
@@ -16,7 +17,6 @@ PLUGIN_DIR = HOME/".gemini/config/plugins/codex-bridge"
 CODEX_HOME = Path(os.getenv("CODEX_HOME") or HOME/".codex").expanduser().resolve()
 LOG_FILE = DATA_DIR / "bridge.log"
 DEFAULT_CODEX_CWD = Path(os.getenv("AGY_CODEX_BRIDGE_DEFAULT_CWD") or DATA_DIR/"workspace").expanduser().resolve()
-DEFAULT_PROXY = os.getenv("AGY_CODEX_BRIDGE_PROXY","")
 DEFAULT_AGY_MODEL = os.getenv("AGY_CODEX_BRIDGE_AGY_MODEL") or "gemini-4-neon-high"
 
 
@@ -98,9 +98,12 @@ def build_env(*, for_agy: bool = False) -> dict[str, str]:
     env["PYTHONUTF8"] = "1"
     env["PYTHONIOENCODING"] = "utf-8"
     env["TMP"] = env["TEMP"] = str(Path(os.getenv("TEMP") or tempfile.gettempdir()))
-    if DEFAULT_PROXY:
-        env.setdefault("HTTP_PROXY", DEFAULT_PROXY)
-        env.setdefault("HTTPS_PROXY", DEFAULT_PROXY)
+    proxy=os.getenv("AGY_CODEX_BRIDGE_PROXY","").strip()
+    for key,value in os.environ.items():
+        if key.upper()=="NO_PROXY" or (not proxy and key.upper() in {"HTTP_PROXY","HTTPS_PROXY","ALL_PROXY"}):
+            env[key.upper()]=value
+    if proxy:
+        env["HTTP_PROXY"]=env["HTTPS_PROXY"]=env["ALL_PROXY"]=proxy
     env["AGY_CODEX_BRIDGE_DEPTH"] = str(int(os.environ.get("AGY_CODEX_BRIDGE_DEPTH", "0")) + 1)
     return env
 
@@ -173,4 +176,12 @@ def find_agy_exe() -> str:
 
 
 HIDDEN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-CONFIG = ["-c", 'windows.sandbox="unelevated"', "-c", 'model_provider="openai"', "-c", 'forced_login_method="chatgpt"', "-c", "mcp_servers.antigravity_bridge.enabled=false"]
+def codex_config():
+    flags=["-c", 'windows.sandbox="unelevated"', "-c", "mcp_servers.antigravity_bridge.enabled=false"]
+    for name in ("model_provider","forced_login_method"):
+        value=os.getenv("AGY_CODEX_BRIDGE_"+name.upper(),"").strip()
+        if value:
+            flags.extend(["-c",name+"="+json.dumps(value,ensure_ascii=False)])
+    return flags
+
+CONFIG = codex_config()

@@ -57,6 +57,14 @@ On Windows, sign in to both clients and open PowerShell at the checkout root. Us
 python doctor.py
 ```
 
+If PowerShell blocks scripts, keep your execution policy and use Python directly. This uses the bundled panel without rebuilding the frontend or registering a scheduled task.
+
+```powershell
+python setup_bridge.py --dry-run
+python setup_bridge.py
+python doctor.py
+```
+
 Restart both hosts. Ask Antigravity to **open the live bridge panel** and try this prompt in a non-sensitive project.
 
 > Ask Codex in read-only mode to review the retry logic in this project. Use topic retry-review and the current project directory. Show the most serious failure case and one test. No edits.
@@ -103,7 +111,8 @@ The installer references this checkout in place. It backs up changed files under
 | `AGY_CODEX_BRIDGE_DEFAULT_CWD` | `workspace/` inside that directory |
 | `CODEX_CLI_PATH`, `AGY_CLI_PATH` | Absolute executable overrides. Otherwise PATH and supported Codex Desktop locations |
 | `AGY_CODEX_BRIDGE_AGY_MODEL` | Default reverse model. Check `list_antigravity_models` for availability |
-| `AGY_CODEX_BRIDGE_PROXY` | No proxy by default. Use a trusted proxy without embedded credentials |
+| `AGY_CODEX_BRIDGE_PROXY` | Inherit HTTP_PROXY, HTTPS_PROXY, ALL_PROXY and NO_PROXY by default. An explicit override retains NO_PROXY |
+| `AGY_CODEX_BRIDGE_MODEL_PROVIDER` / `AGY_CODEX_BRIDGE_FORCED_LOGIN_METHOD` | Optional. Defaults to local Codex configuration. Arbitrary API keys are not forwarded |
 
 `.\install.ps1 -InstallWakeupTask` additionally requests a current-user logon task. Automatic detection, daily warmup and AC sleep prevention start **off**. Check quota and wake settings in the panel before enabling. A warmup makes a real model call. You can run `python wakeup_daemon.py run` in the foreground instead.
 
@@ -135,6 +144,7 @@ node site/check.mjs
 
 - Both directions default to read-only. Grant write access only for a defined task. The persistent Codex app-server and reverse `agy` CLI retain separate sessions. Switching models may increase uncached input.
 - Closing the panel leaves the backend running. Recovery preview does not send anything. For `needs_check`, inspect the original `request_id` and thread before taking action.
+- Deleting a topic cancels its waiting reservations. A digest of each request ID prevents duplicate delivery for seven days.
 - Optional 5h recovery requires a reset plus buffer, fresh readings for both windows, and thread and permission checks. A desktop queue uses its native settings. A quota reset alone never proves recovery.
 - Windows keeps the bridge history locally. Signed-in clients still send inference requests to their providers. [Security](SECURITY.md) · [Architecture](docs/architecture.md) · [MIT](LICENSE)
 

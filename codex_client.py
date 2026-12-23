@@ -18,6 +18,15 @@ EFFORTS=("low","medium","high","xhigh","max","ultra")
 class UnknownDelivery(RuntimeError):
     pass
 
+def cli_events(lines):
+    for line in lines:
+        try:
+            msg=json.loads(line)
+        except (ValueError,UnicodeError):
+            continue  # CLI banners and warnings are not model activity.
+        if isinstance(msg,dict):
+            yield msg
+
 def time_limits(args):
     idle=int(args.get("idle_timeout_sec",300))
     wall=args.get("max_wall_sec")
@@ -381,11 +390,20 @@ class Client:
                             entries=fresh
                             if changed or (cur_sig and cur_sig!=before_sig):
                                 break
+                if not entries:
+                    raise ValueError("模型目录为空")
                 cfg=self.rpc("config/read",{"cwd":cwd} if cwd else {})["config"]
                 self.store.set(key,dict(models=entries,defaults=dict(model=cfg.get("model"),effort=cfg.get("model_reasoning_effort")),
                                         observed=time.time(),source_sig=self._models_source_sig()))
             except Exception as exc:
-                self.store.set(key,dict(cached,error=str(exc),retry_at=time.time()+30))
+                # A concurrent MCP process may already have refreshed the same workspace.
+                with self.store.db() as db:
+                    db.execute("BEGIN IMMEDIATE")
+                    row=db.execute("SELECT value FROM settings WHERE key=?",(key,)).fetchone()
+                    last=json.loads(row[0]) if row else cached
+                    if last.get("observed",0)<=cached.get("observed",0):
+                        last.update(error=str(exc) or type(exc).__name__,retry_at=time.time()+30)
+                        db.execute("INSERT OR REPLACE INTO settings VALUES (?,?)",(key,json.dumps(last)))
             finally:
                 with self.catalog_lock:
                     self.refreshing.pop(key,None)
@@ -603,9 +621,17 @@ class Client:
                 proc.stdin.write(args["prompt"].encode())
                 proc.stdin.close()
                 usage={}
-                for line in proc.stdout:
-                    msg=json.loads(line)
+                completed=False
+                for msg in cli_events(proc.stdout):
+                    if not msg.get("type"):
+                        continue
                     watchdog.activity()
+                    if msg["type"]=="turn.completed":
+                        completed=not msg.get("error")
+                    elif msg["type"]=="turn.failed":
+                        raise UnknownDelivery("exec 回退失败，需核对原线程")
+                    elif msg["type"]=="turn.started":
+                        completed=False
                     if msg.get("type")=="thread.started":
                         tid=msg["thread_id"]
                         self.store.started(jid,tid,{})
@@ -619,9 +645,13 @@ class Client:
                         self.store.execute("UPDATE jobs SET usage=?,usage_source='cli' WHERE id=?",(json.dumps(usage),jid))
                 code=proc.wait()
                 watchdog.check_exit()
-                if code:
+                if code or not completed or not tid or not stream.answer().strip():
                     raise UnknownDelivery("exec 回退已投递，终态需核对")
                 return dict(reply=stream.answer(),session_id=tid,model=args["model"],effort=args["effort"],usage=usage)
+            except InterruptedError:
+                raise
+            except (OSError,ValueError,KeyError,AttributeError,TypeError) as exc:
+                raise UnknownDelivery("exec 回退流异常，需核对原线程") from exc
             finally:
                 if proc.poll() is None:
                     proc.kill()

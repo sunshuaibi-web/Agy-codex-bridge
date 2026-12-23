@@ -1,11 +1,26 @@
 [CmdletBinding()]
 param([switch]$DryRun, [switch]$InstallWakeupTask, [switch]$RebuildUI, [switch]$Uninstall)
 $ErrorActionPreference = 'Stop'
-$python = Get-Command python.exe -ErrorAction SilentlyContinue
-if (-not $python) { $python = Get-Command py.exe -ErrorAction Stop }
-$exe = $python.Source
-$py = & $exe -B -c "import sys; sys.version_info >= (3,11) or sys.exit(1); print(sys.executable)"
-if ($LASTEXITCODE -ne 0 -or !$py) { throw 'Install Python 3.11+ and put it on PATH.' }
+$py = $null
+foreach ($name in 'python.exe','py.exe','python3.exe') {
+    foreach ($candidate in (Get-Command $name -CommandType Application -All -ErrorAction SilentlyContinue)) {
+        $exe = $candidate.Source
+        if ($exe -match '[\\/]WindowsApps[\\/]python3?\.exe$') { continue }
+        $prefix = @()
+        if ($name -eq 'py.exe') { $prefix = @('-3') }
+        try {
+            $path = & $exe @prefix -I -B -c "import sys; sys.version_info >= (3,11) or sys.exit(1); import base64; print(base64.b64encode(sys.executable.encode()).decode())" 2>$null
+            if ($LASTEXITCODE -ne 0 -or !$path) { continue }
+            $path = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($path))
+            if (Test-Path -LiteralPath $path -PathType Leaf) {
+                $py = $path
+                break
+            }
+        } catch { continue }
+    }
+    if ($py) { break }
+}
+if (!$py) { throw 'Install Python 3.11+ on PATH or via py -3. Windows Store placeholders are skipped.' }
 Write-Host "[PASS] Python $py"
 $node = Get-Command node.exe -ErrorAction SilentlyContinue
 if ($node) { Write-Host "[PASS] Node $($node.Source)" }
@@ -57,4 +72,4 @@ if ($InstallWakeupTask -or $Uninstall) {
         Start-ScheduledTask -TaskName $task
     }
 }
-Write-Host 'Done. Restart both clients to reload MCP configuration.'
+if (!$Uninstall) { Write-Host 'Run python doctor.py and restart both clients after resolving any missing CLI warnings.' }

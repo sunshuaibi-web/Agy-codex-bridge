@@ -705,7 +705,7 @@ export function mount(
     const previous = snapshot.topics.find(
       (t) => String(t.id) === topic,
     )?.effective_model;
-    const payload = { conversation_id: Number(topic) };
+    const payload = topicRef();
     if (!auto)
       Object.assign(payload, {
         model: $("model").value,
@@ -1586,7 +1586,8 @@ export function mount(
     pollPending=true;
     const gen = generation;
     try {
-      const request = { topic, cursor, force_quota: force };
+      const request = { cursor, force_quota: force };
+      if (topic) request.conversation_id = Number(topic);
       if (!topic && windowId && !manualPicked)
         request.agy_conversation_id = windowId;
       force = false;
@@ -1606,6 +1607,11 @@ export function mount(
     }
   }
 
+  function topicRef() {
+    const row = snapshot.topics.find((t) => String(t.id) === topic);
+    return { conversation_id: Number(topic), session_uid: row?.session_uid };
+  }
+
   $("topic").onchange = (e) => {
     notify("");
     switchTopic(e.target.value, true);
@@ -1623,14 +1629,14 @@ export function mount(
   async function submitRename() {
     if (!topic || busy) return;
     const gen = generation,
-      targetId = Number(topic);
+      target = topicRef();
     const name = $("renameInput").value.trim();
     busy = true;
     $("saveRename").disabled = true;
     try {
       const r = await call("panel_action", {
         action: "rename_conversation",
-        payload: { conversation_id: targetId, display_name: name },
+        payload: { ...target, display_name: name },
       });
       if (gen !== generation) return;
       closeRename();
@@ -1661,13 +1667,13 @@ export function mount(
   $("delTopic").onclick = async () => {
     if (!topic || busy) return;
     const gen = generation,
-      targetId = Number(topic);
+      target = topicRef();
     close();
     busy = true;
     try {
       await call("panel_action", {
         action: "delete_conversation",
-        payload: { conversation_id: targetId },
+        payload: target,
       });
       if (gen !== generation) return;
       draft = false;

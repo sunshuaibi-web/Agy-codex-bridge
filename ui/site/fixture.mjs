@@ -5,6 +5,7 @@ export function fixture(english = false) {
     : ["重试策略审阅", "任务队列重构", "日志格式与追踪"];
   const topics = names.map((topic, i) => ({
     topic,
+    session_uid: "demo-" + i,
     id: i + 1,
     cwd: "workspace/queue",
     effective_model: "gpt-6.3-astra",
@@ -93,11 +94,11 @@ export function fixture(english = false) {
     },
   };
   let polls = 0;
-  function respond(name, { topic, action, payload: p, cursor = 0 }) {
+  function respond(name, { conversation_id, action, payload: p, cursor = 0 }) {
     const x = topics.find((x) => x.id === p?.conversation_id);
     if (name === "panel_poll") {
       polls++;
-      const id = Number(topic) || topics[0]?.id || -1;
+      const id = Number(conversation_id) || topics[0]?.id || -1;
       jobs[1].last_event_ts = Date.now() / 1000;
       return structuredClone({
         ...data,

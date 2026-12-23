@@ -39,8 +39,123 @@ class TestBridge(unittest.TestCase):
         self.enterContext(patch("codex_client.find_codex_exe",return_value=sys.executable))
         self.addCleanup(self.bridge.control.shutdown)
         self.addCleanup(self.bridge.work.shutdown)
+    def uid(self,cid):
+        return self.s.rows("SELECT session_uid FROM conversations WHERE id=?",(cid,))[0]["session_uid"]
     def submit(self,args=None):
         return self.s.submit("agy_to_codex",args or {"prompt":"test"},str(self.root),"test","read-only")[0]
+    def test_delete_receipt_dedup_and_scoped_wake(self):
+        args=dict(request_id="example-key",prompt="not retained")
+        submit=lambda: self.s.submit("agy_to_codex",args,str(self.root),"old","read-only","receipt")
+        jid=submit()[0]
+        uid=self.uid(1)
+        for status in ("queued","running","stopping","needs_check","completed"):
+            self.s.execute("UPDATE jobs SET status=?,thread_id='t',turn_id='a'",(status,))
+            with self.assertRaises(ValueError):
+                self.s.delete_topic(1,uid)
+        for turn in ("a","b"):
+            self.s.reserve("t",turn,str(self.root),"read-only",1)
+        sent=[]
+        pending={1:("missing",None,0,"unknown"),2:(jid,None,0,"receipt")}
+        mcp.poll_pending(self.s,pending,lambda rid,frame,res: sent.append(res["isError"]))
+        self.assertEqual((pending,sent),({},[True,False]))
+        self.s.delete_topic(1,uid)
+        self.s.reserve("t","a",str(self.root),"read-only",1)
+        self.assertEqual(self.s.rows("SELECT interrupted_turn_id FROM wakeups WHERE status='waiting'"),
+                         [{"interrupted_turn_id":"b"}])
+        self.assertFalse(self.s.rows("SELECT * FROM jobs"))
+        self.assertFalse(self.s.rows("SELECT * FROM events"))
+        with self.assertRaisesRegex(ValueError,"request_id"):
+            submit()
+        self.s.execute("UPDATE request_tombstones SET expires=0")
+        self.assertTrue(submit()[1])
+        self.assertGreater(self.s.rows("SELECT id FROM conversations")[0]["id"],1)
+
+    def test_uid_and_numeric_topic(self):
+        for name in ("alpha","1"):
+            self.s.submit("agy_to_codex",dict(prompt="demo"),str(self.root),name,"read-only")
+        b=self.bridge
+        with patch.object(b,"refresh"),patch.object(b.client,"models",return_value={}),patch.object(wake,"recent",return_value=[]):
+            self.assertEqual(b.panel(dict(topic="1"))["conversation"],2)
+            self.assertEqual(b.panel(dict(conversation_id=1))["conversation"],1)
+            self.assertEqual(b.dispatch("open_bridge_panel",dict(topic="1"))["conversation_id"],2)
+        for action in ("rename_conversation","set_topic_config","delete_conversation"):
+            for uid in (None,self.uid(1)):
+                with self.assertRaises(ValueError):
+                    b.action(dict(action=action,payload=dict(conversation_id=2,session_uid=uid)))
+
+    def test_cli_integrity_and_diagnostics(self):
+        args=dict(prompt="sample",model="A",effort="low")
+        def fake(*events):
+            proc=Mock()
+            proc.__enter__=Mock(return_value=proc)
+            proc.__exit__=Mock(return_value=False)
+            proc.poll.return_value=proc.wait.return_value=0
+            proc.stdout=io.BytesIO(b"warning\n"+b"\n".join(json.dumps(e).encode() for e in events))
+            proc.stderr=io.BytesIO(b"timeout sensitive-private-message")
+            return patch("subprocess.Popen",return_value=proc)
+        init=dict(event="init",conversation_id="demo",init=dict(agent="bridge-reader"))
+        delta=dict(step_update=dict(step_type="agent_response",text_delta="partial"))
+        end=dict(event="result",result=dict(status="SUCCESS",conversation_id="demo"))
+        self.bridge.mode="antigravity"
+        with patch.object(agy_client,"find_agy_exe",return_value="mock"),patch.object(Path,"is_file",return_value=True):
+            for events,status in [([init,delta],"needs_check"),([delta,end],"needs_check"),
+                                  ([dict(init,init={}),end],"needs_check"),([init,delta,end],"completed")]:
+                jid=self.s.submit("codex_to_agy",args,str(self.root),"agy","read-only")[0]
+                with fake(*events):
+                    self.bridge.run(jid,args)
+                job=self.s.job(jid)
+                self.assertEqual(job["status"],status,job["result"])
+                if len(events)==2 and events[0]==init:
+                    self.assertEqual(job["partial_reply"],"partial")
+                    self.assertIn("timeout",job["result"])
+                    self.assertNotIn("sensitive-private",job["result"])
+        jid=self.submit()
+        with fake(dict(type="thread.started",thread_id="demo"),dict(type="item.agent_message.delta",delta="part")), \
+             patch("codex_client.find_codex_exe",return_value="mock"),self.assertRaises(mcp.UnknownDelivery):
+            self.bridge.client._fallback(jid,args,None,self.s.job(jid),"read-only")
+        self.assertEqual(self.s.partial(jid),"part")
+        jid=self.submit()
+        with fake(dict(type="thread.started",thread_id="demo"),dict(type="item.agent_message.delta",delta="ok"),
+                  dict(type="turn.completed")),patch("codex_client.find_codex_exe",return_value="mock"):
+            self.assertEqual(self.bridge.client._fallback(jid,args,None,self.s.job(jid),"read-only")["reply"],"ok")
+
+    def test_environment_overrides(self):
+        import bridge_env
+        with patch.dict(os.environ,{"http_proxy":"a","HTTPS_PROXY":"b","ALL_PROXY":"c","no_proxy":"d",
+                                    "UNRELATED_TOKEN":"private","USERPROFILE":str(self.root)},clear=True):
+            env=build_env()
+            self.assertEqual([env[k] for k in ("HTTP_PROXY","HTTPS_PROXY","ALL_PROXY","NO_PROXY")],list("abcd"))
+            self.assertNotIn("UNRELATED_TOKEN",env)
+            flags=bridge_env.codex_config()
+            self.assertEqual(flags,["-c",'windows.sandbox="unelevated"',"-c","mcp_servers.antigravity_bridge.enabled=false"])
+            os.environ.update(AGY_CODEX_BRIDGE_PROXY="override",AGY_CODEX_BRIDGE_MODEL_PROVIDER="example",
+                              AGY_CODEX_BRIDGE_FORCED_LOGIN_METHOD="api")
+            self.assertIn('model_provider="example"',bridge_env.codex_config())
+            self.assertIn('forced_login_method="api"',bridge_env.codex_config())
+            self.assertEqual(build_env(for_agy=True)["HTTP_PROXY"],"override")
+
+    def test_refresh_retains_cache_and_warmup_clock(self):
+        client=self.bridge.client
+        cache=dict(models=[dict(id="demo")],observed=100)
+        for k in ("model_catalog/","model_catalog/other"):
+            self.s.set(k,cache)
+        with patch.object(client,"start",side_effect=TimeoutError()),self.assertRaisesRegex(RuntimeError,"上次读数"):
+            self.bridge.action(dict(action="refresh_models"))
+        self.assertEqual(self.s.get("model_catalog/")["models"],cache["models"])
+        self.assertEqual(self.s.get("model_catalog/other"),cache)
+        from datetime import datetime
+        clock=datetime.now().astimezone()
+        self.s.set("warmup_enabled",True)
+        self.s.set("warmup_time",clock.strftime("%H:%M"))
+        with patch("wakeup_daemon.time.time",return_value=clock.timestamp()) as now, \
+             patch.object(wake,"resolve_cwd",return_value=str(self.root)),patch.object(wake,"cli_command"), \
+             patch("subprocess.run",return_value=Mock(returncode=0)):
+            def sample(force):
+                now.return_value+=.12
+                return {"observed":now(),"5h":{"used":0},"7d":{"used":1}}
+            with patch.object(client,"quota",side_effect=sample):
+                self.assertEqual(wake.warmup(self.s,client,clock=clock),"completed")
+
     def test_quota_retry_and_cooldown(self):
         client=self.bridge.client
         sample={"rateLimits":{"primary":{"windowDurationMins":300,"usedPercent":99.8},
@@ -108,7 +223,7 @@ class TestBridge(unittest.TestCase):
         with patch.object(client,"rpc",return_value={"data":[row]}):
             items=client._fetch_model_entries()
         with patch.object(client,"models",return_value=dict(models=items)):
-            out=self.bridge.action(dict(action="set_topic_config",payload=dict(conversation_id=cid,model=model,effort="high")))
+            out=self.bridge.action(dict(action="set_topic_config",payload=dict(session_uid=self.uid(cid),conversation_id=cid,model=model,effort="high")))
             self.assertEqual(out["model"],model)
         self.assertIn(model,cli_command(str(self.root),"read-only","-",model=model))
         self.s.execute("UPDATE jobs SET status='failed',thread_id='t',turn_id='u',partial_reply='kept',abort_reason='idle_timeout'")
@@ -200,12 +315,12 @@ class TestBridge(unittest.TestCase):
                 b.action({"action":"settings","payload":{"warmup_time":"32:00"}})
             jid=self.submit({"prompt":"del-test"})
             cid=self.s.rows("SELECT conversation FROM jobs WHERE id=?",(jid,))[0]["conversation"]
-            renamed=b.action({"action":"rename_conversation","payload":{"conversation_id":cid,"display_name":"数据审阅"}})
+            renamed=b.action({"action":"rename_conversation","payload":{"conversation_id":cid,"session_uid":self.uid(cid),"display_name":"数据审阅"}})
             self.assertEqual(renamed["display_name"],"数据审阅")
             polled=b.rpc({"method":"tools/call","params":{"name":"panel_poll","arguments":{}}})["structuredContent"]
             self.assertEqual(polled["topics"][0]["display_name"],"数据审阅")
             self.assertEqual(polled["active_conversation"],cid)
-            cleared=b.action({"action":"rename_conversation","payload":{"conversation_id":cid,"display_name":"   "}})
+            cleared=b.action({"action":"rename_conversation","payload":{"conversation_id":cid,"session_uid":self.uid(cid),"display_name":"   "}})
             self.assertEqual(cleared["display_name"],"")
             win_uuid=str(uuid.uuid4())
             self.s.execute("UPDATE conversations SET agy_conversation_id=? WHERE id=?",(win_uuid,cid))
@@ -214,9 +329,9 @@ class TestBridge(unittest.TestCase):
             polled_win=b.rpc({"method":"tools/call","params":{"name":"panel_poll","arguments":{"agy_conversation_id":win_uuid}}})["structuredContent"]
             self.assertEqual(polled_win["conversation"],cid)
             with self.assertRaises(ValueError):
-                b.action({"action":"delete_conversation","payload":{"conversation_id":cid}})
+                b.action({"action":"delete_conversation","payload":{"conversation_id":cid,"session_uid":self.uid(cid)}})
             self.s.execute("UPDATE jobs SET status='completed' WHERE id=?",(jid,))
-            b.action({"action":"delete_conversation","payload":{"conversation_id":cid}})
+            b.action({"action":"delete_conversation","payload":{"conversation_id":cid,"session_uid":self.uid(cid)}})
             self.assertEqual(self.s.rows("SELECT * FROM conversations WHERE id=?",(cid,)),[])
             self.assertEqual(self.s.rows("SELECT * FROM events WHERE conversation=?",(cid,)),[])
     def test_history_tristate(self):
@@ -331,7 +446,7 @@ class TestBridge(unittest.TestCase):
             if method=="turn/start":
                 client.channels["tid"].put(("turn/completed",{"turn":{"id":"turn","status":"completed"}}))
                 if state.get("pin"):
-                    self.bridge.action(dict(action="set_topic_config",payload=dict(conversation_id=1,model="A",effort="high")))
+                    self.bridge.action(dict(action="set_topic_config",payload=dict(session_uid=self.uid(1),conversation_id=1,model="A",effort="high")))
                 return {"turn":{"id":"turn"}}
             return {}
         def run(access,**args):
@@ -366,14 +481,14 @@ class TestBridge(unittest.TestCase):
             self.assertEqual(sum(m=="thread/unsubscribe" for m,p in calls),4)
             self.assertEqual(self.s.wake_config("tid","turn"),dict(model="A",effort="high"))
             self.assertEqual(run("read-only",override_scope="turn",model="B",effort="ultra")["status"],"failed")
-            self.bridge.action(dict(action="set_topic_config",payload=dict(conversation_id=1)))
+            self.bridge.action(dict(action="set_topic_config",payload=dict(session_uid=self.uid(1),conversation_id=1)))
             self.assertIsNone(self.s.rows("SELECT codex_prefs FROM conversations")[0]["codex_prefs"])
 
             qualified="vendor/review-model"
             catalog=self.catalog()
             catalog["models"].append(dict(catalog["models"][0],id=qualified))
             with patch.object(client,"models",return_value=catalog):
-                self.bridge.action(dict(action="set_topic_config",payload=dict(conversation_id=1,model=qualified,effort="high")))
+                self.bridge.action(dict(action="set_topic_config",payload=dict(session_uid=self.uid(1),conversation_id=1,model=qualified,effort="high")))
                 self.assertEqual(run("read-only")["status"],"completed")
                 for method in ("thread/resume","turn/start"):
                     self.assertEqual([p["model"] for m,p in calls if m==method][-1],qualified)
@@ -434,6 +549,7 @@ class TestBridge(unittest.TestCase):
             db.commit()
         for _ in range(2):
             row=Store(root).rows("SELECT * FROM conversations")[0]
+            self.assertTrue(row["session_uid"])
             self.assertEqual((row["topic"],row["codex"],row["codex_prefs"]),("name","{}",None))
 
     def test_watchdog_limits_and_activity(self):
@@ -589,7 +705,7 @@ class TestBridge(unittest.TestCase):
             self.assertEqual(tools[0]["inputSchema"]["properties"]["access"]["default"],"read-only")
         for key in ("auto_detect_5h","ac_prevent_sleep","warmup_enabled"):
             self.assertFalse(self.s.get(key))
-        with patch.dict(os.environ,{"OTHER_SECRET":"private","GITHUB_TOKEN":"private","HTTP_PROXY":"private"}):
+        with patch.dict(os.environ,{"OTHER_SECRET":"private","GITHUB_TOKEN":"private","HTTP_PROXY":"http://proxy.example"}):
             for mode in (True,False):
                 env=build_env(for_agy=mode)
                 self.assertFalse(any(v=="private" for v in env.values()))
@@ -628,6 +744,15 @@ class TestBridge(unittest.TestCase):
         cfg.write_text('[mcp_servers.antigravity_bridge]\ncommand="other"\n')
         self.assertNotEqual(run("setup_bridge.py").returncode,0)
         self.assertFalse((mcp_file.parent/"plugin.json").exists())
+
+    def test_missing_cli_warning(self):
+        home,env=self.profile()
+        env.update(AGY_CLI_PATH="",PATH=str(home))
+        run=subprocess.run([sys.executable,"-X","utf8","setup_bridge.py"],cwd=ROOT,env=env,
+                           capture_output=True,encoding="utf8",timeout=15)
+        self.assertEqual(run.returncode,0,run.stderr)
+        self.assertIn("agy missing",run.stdout)
+        self.assertIn("补齐 CLI 后重启",run.stdout)
 
     def test_install_dry_run(self):
         home,env=self.profile()

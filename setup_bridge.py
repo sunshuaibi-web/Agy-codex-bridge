@@ -131,13 +131,18 @@ def main():
     args=ap.parse_args()
     if args.dry_run:
         print("DRY RUN - no changes")
+    missing=[]
     if not args.remove:
         for label,lookup in (("Codex",find_codex_exe),("agy",find_agy_exe)):
             try:
                 lookup()
                 print(f"[PASS] {label}")
             except OSError:
-                print(f"[WARN] {label} missing. Set the CLI path before use.")
+                missing.append(label)
+                print(f"[WARN] {label} missing. Add {label.lower()}.exe to PATH or set {label.upper()}_CLI_PATH.")
+    if missing:
+        print("[WARN] Bridge unavailable until installed: "+", ".join(missing)+". Restart both clients after installation.")
+        print("[WARN] 配置不能替代缺失的 CLI。请补齐 CLI 后重启两个客户端，再运行 python doctor.py。")
     changes=plan(args.remove)
     for path,old,new in changes:
         print("Remove" if new is None else "Update" if old is not None else "Create",path)
@@ -164,6 +169,7 @@ def main():
 
 
 if __name__=="__main__":
+    sys.stdout.reconfigure(errors="replace")
     try:
         main()
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
