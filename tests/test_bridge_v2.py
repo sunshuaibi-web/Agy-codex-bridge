@@ -41,6 +41,87 @@ class TestBridge(unittest.TestCase):
         self.addCleanup(self.bridge.work.shutdown)
     def submit(self,args=None):
         return self.s.submit("agy_to_codex",args or {"prompt":"test"},str(self.root),"test","read-only")[0]
+    def test_quota_retry_and_cooldown(self):
+        client=self.bridge.client
+        sample={"rateLimits":{"primary":{"windowDurationMins":300,"usedPercent":99.8},
+                              "secondary":{"windowDurationMins":10080,"usedPercent":20}}}
+        with patch.object(client,"start"),patch.object(client,"rpc",return_value=sample) as rpc, \
+             patch("codex_client.time.time",return_value=500) as clock,patch("codex_client.random.uniform",return_value=0):
+            good=client.quota()
+            self.assertEqual(good["5h"]["used"],99.8)
+            rpc.side_effect=TimeoutError()
+            now=560
+            for failure,delay in enumerate((15,30,60,120,120),1):
+                clock.return_value=now
+                self.assertEqual(client.quota(),{})
+                self.assertEqual(self.s.get("quota_cache_json"),good)
+                state=self.s.get("quota_refresh")
+                self.assertEqual((state["retry_at"],state["failures"]),(now+delay,failure))
+                self.assertEqual(client.quota(),{})
+                self.assertEqual(rpc.call_count,1+failure)
+                now+=delay
+            rpc.side_effect=None
+            self.assertTrue(client.quota(True))
+            self.assertEqual(self.s.get("quota_refresh")["failures"],0)
+            client.quota(True)
+            self.assertEqual(rpc.call_count,7)
+            clock.return_value+=5
+            rpc.return_value={}
+            self.assertFalse(client.quota(True))
+            self.assertEqual(rpc.call_count,8)
+
+    def test_quota_reset_lease_and_late_reply(self):
+        client=self.bridge.client
+        q={"observed":990,"5h":{"used":90,"reset":1000},"7d":{"used":1}}
+        self.s.set("quota_cache_json",q)
+        with patch("codex_client.time.time",return_value=1000):
+            token,_=client._quota_state(claim=True)
+            self.assertIsNotNone(token)
+            self.assertIsNone(client._quota_state(claim=True,force=True)[0])
+            fresh={"observed":1000,"5h":{"used":0,"reset":5000},"7d":{"used":5}}
+            client._quota_state(value=fresh)
+            client._quota_state(token=token)
+            self.assertEqual(client.quota(),fresh)
+            self.assertEqual(self.s.get("quota_refresh")["failures"],0)
+
+    def test_read_only_wake_preview_and_freshness(self):
+        q={"observed":300,"5h":{"used":99.9,"reset":500},"7d":{"used":0}}
+        self.assertTrue(wake.can_run(q,390))
+        self.assertFalse(wake.can_run(q,391))
+        self.assertFalse(wake.can_run(dict(q,observed=490),500))
+        self.s.reserve("t","u",str(self.root),"read-only",100)
+        w=self.s.rows("SELECT * FROM wakeups")[0]
+        with patch.object(wake,"has_turn_after",return_value="yes"):
+            result=wake.preview(self.s,w,q,{},350,True)
+            self.assertTrue(result["read_only"])
+            self.assertIn("后续",result["blocked_reason"])
+            self.assertGreater(result["next_check_at"],350)
+        self.assertEqual(self.s.rows("SELECT * FROM wakeups")[0],w)
+        self.assertTrue(wake.preview(self.s,w,q,{"failures":1},350)["blocked_reason"])
+
+    def test_recovery_and_qualified_model(self):
+        jid=self.submit(dict(prompt="review",request_id="one"))
+        cid=self.s.rows("SELECT conversation FROM jobs WHERE id=?",(jid,))[0]["conversation"]
+        client=self.bridge.client
+        model="vendor/review-model"
+        row=dict(self.catalog()["models"][0],id=model)
+        with patch.object(client,"rpc",return_value={"data":[row]}):
+            items=client._fetch_model_entries()
+        with patch.object(client,"models",return_value=dict(models=items)):
+            out=self.bridge.action(dict(action="set_topic_config",payload=dict(conversation_id=cid,model=model,effort="high")))
+            self.assertEqual(out["model"],model)
+        self.assertIn(model,cli_command(str(self.root),"read-only","-",model=model))
+        self.s.execute("UPDATE jobs SET status='failed',thread_id='t',turn_id='u',partial_reply='kept',abort_reason='idle_timeout'")
+        args=dict(action="preview_recovery",payload=dict(job_id=jid,conversation_id=cid))
+        with patch.object(wake,"has_turn_after",return_value="no"):
+            result=self.bridge.action(args)
+            self.assertEqual((result["model"],result["partial"],result["request_id"]),(model,"kept","one"))
+            self.assertTrue(result["prompt"])
+            self.s.execute("UPDATE jobs SET status='needs_check'")
+            self.assertFalse(self.bridge.action(args)["prompt"])
+            self.assertEqual(self.submit(dict(prompt="review",request_id="one")),jid)
+            self.assertEqual(self.s.job(jid)["status"],"needs_check")
+
     def test_migrate(self):
         path=self.root/"copy"
         path.mkdir()
@@ -287,6 +368,15 @@ class TestBridge(unittest.TestCase):
             self.assertEqual(run("read-only",override_scope="turn",model="B",effort="ultra")["status"],"failed")
             self.bridge.action(dict(action="set_topic_config",payload=dict(conversation_id=1)))
             self.assertIsNone(self.s.rows("SELECT codex_prefs FROM conversations")[0]["codex_prefs"])
+
+            qualified="vendor/review-model"
+            catalog=self.catalog()
+            catalog["models"].append(dict(catalog["models"][0],id=qualified))
+            with patch.object(client,"models",return_value=catalog):
+                self.bridge.action(dict(action="set_topic_config",payload=dict(conversation_id=1,model=qualified,effort="high")))
+                self.assertEqual(run("read-only")["status"],"completed")
+                for method in ("thread/resume","turn/start"):
+                    self.assertEqual([p["model"] for m,p in calls if m==method][-1],qualified)
 
     def test_preserve_higher_sandbox_on_resume(self):
         client=self.bridge.client

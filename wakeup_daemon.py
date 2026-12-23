@@ -14,7 +14,7 @@ import uuid
 from contextlib import closing
 
 from bridge_env import resolve_cwd,CONFIG,HIDDEN,build_env,find_codex_exe,log_err
-from codex_client import Client,cli_command
+from codex_client import Client,cli_command,quota_valid,WINDOWS
 from store import Store,PROMPTS,pid_dead
 
 BASE=Path(os.environ.get("CODEX_HOME",Path.home()/".codex"))
@@ -171,9 +171,39 @@ if($others.Count -eq 0){{'CLEAR'}}"""
                      capture_output=True,timeout=12,creationflags=HIDDEN)
     return p.returncode==0 and p.stdout.strip()==b"CLEAR"
 
+def quota_block(q,now):
+    if not quota_valid(q):
+        return "额度暂未获取"
+    if not 0<=now-q.get("observed",0)<=90:
+        return "额度已过期"
+    for key in WINDOWS:
+        if q[key].get("reset") and q[key]["reset"]<=now:
+            return key+" 已到重置点，等待读数"
+        if q[key]["used"]>=100:
+            return key+" 已用尽"
+    return ""
+
 def can_run(q,now):
-    return 0<=now-q.get("observed",0)<=90 and all(
-        isinstance(q.get(k,{}).get("used"),(int,float)) and q[k]["used"]<100 for k in ("5h","7d"))
+    return not quota_block(q,now)
+
+def preview(store,w,q,state,now,detail=False):
+    """Read-only estimate. Never claims the queue or bypasses deliver's final checks."""
+    ready=w["resets_at"]+store.get("buffer_seconds")
+    reason="等待重置及缓冲" if now<ready else ""
+    reason=reason or ("等待读数重试" if state.get("failures") else quota_block(q,now))
+    if not reason and detail:
+        later=has_turn_after(w["thread_id"],w["interrupted_turn_id"])
+        if later!="no":
+            reason="已有后续轮次" if later=="yes" else "无法核对后续轮次"
+        else:
+            try:
+                ctx=native(w["thread_id"])
+                if not ctx or cwd_key(ctx["cwd"])!=cwd_key(w["cwd"]) or exact_authority(ctx,w["interrupted_turn_id"])!=w["access"]:
+                    reason="目录或权限无法确认"
+            except (OSError,sqlite3.Error,ValueError,KeyError):
+                reason="无法读取原权限"
+    return dict(read_only=True,blocked_reason=reason,next_check_at=max(ready,state.get("retry_at",0),now+(3 if w.get("owner") else 12)),
+                pending_checks="投递时复查原线程、权限、进程与队列")
 
 def check_wake(store,w,q,now):
     if w["status"]!="waiting" or now<w["resets_at"]+store.get("buffer_seconds") or not can_run(q,now):
@@ -191,6 +221,11 @@ def request_now(store,wid):
     store.set("wake_signal",time.time())
 
 def deliver(store,w,q,now,client=None,owner_call=None):
+    started=time.monotonic()
+    def still_fresh():
+        latest=store.get("quota_cache_json",{})
+        sample=latest if latest.get("observed",0)>q.get("observed",0) else q
+        return can_run(sample,now+time.monotonic()-started) and not store.get("quota_refresh",{}).get("failures")
     if not check_wake(store,w,q,now):
         return
     if w["owner"] and w["owner"]!=os.getpid() and not pid_dead(w["owner"]):
@@ -217,11 +252,17 @@ def deliver(store,w,q,now,client=None,owner_call=None):
             p=original_context(state,w["interrupted_turn_id"]).get("sandbox_policy",{})
             if p.get("type")!="workspace-write" or p.get("writable_roots") or p.get("network_access"):
                 return
+    # Owner/process checks can outlive the freshness window.
+    if not still_fresh():
+        return
     if not store.execute("UPDATE wakeups SET status='dispatching',updated=? WHERE id=? AND status='waiting'",(now,w["id"])):
         return
     status="needs_check"
     try:
         if has_turn_after(tid,w["interrupted_turn_id"])!="no":
+            return
+        if not still_fresh():
+            status="waiting"
             return
         if owner_call:
             status=owner_call(w)
@@ -232,6 +273,9 @@ def deliver(store,w,q,now,client=None,owner_call=None):
         else:
             # Only bridge-owned threads can reach this path after confirmed owner exit.
             client.start()
+            if not still_fresh() or has_turn_after(tid,w["interrupted_turn_id"])!="no":
+                status="waiting"
+                return
             cmd=cli_command(w["cwd"],w["access"],"-",tid,**store.wake_config(tid,w["interrupted_turn_id"]))
             p=subprocess.run(cmd,input=w["prompt"].encode(),creationflags=HIDDEN,cwd=w["cwd"],env=build_env(),capture_output=True,timeout=1200)
             if p.returncode==0 and any(json.loads(x).get("type")=="turn.completed" for x in p.stdout.splitlines() if x.startswith(b"{")):
@@ -310,7 +354,7 @@ def tick(store,client):
     if due_soon:
         q=client.quota()
         for w in waiting:
-            deliver(store,w,q,now,client)
+            deliver(store,w,q,time.time(),client)
     warmup(store,client)
 
 def status(store):

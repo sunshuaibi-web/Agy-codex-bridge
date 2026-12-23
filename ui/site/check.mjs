@@ -1,65 +1,58 @@
 import { createRequire } from "node:module";
-const { chromium } = createRequire(import.meta.url)("playwright");
-
 import assert from "node:assert/strict";
-
-const browser = await chromium.launch({
-  executablePath: process.env.CHROME_PATH || undefined,
-  headless: true,
-  args: ["--disable-lcd-text", "--font-render-hinting=none"],
-});
+const { chromium } = createRequire(import.meta.url)("playwright");
+const browser = await chromium.launch({executablePath:process.env.CHROME_PATH || undefined});
 try {
-  const { pathToFileURL } = await import("node:url");
-  for (const width of [1280, 390, 768, 320]) {
-    for (const theme of ["dark", "light"]) {
-      const p = await browser.newPage({
-        viewport: { width, height: width === 1280 ? 800 : 844 },
-        colorScheme: theme,
-        reducedMotion: width === 320 ? "reduce" : "no-preference",
-        deviceScaleFactor: width === 320 || width === 768 ? 1 : 2,
-        offline: true,
+  for (const width of [320,390,768,1024,1280]) {
+    for (const theme of ["light","dark"]) {
+      const page=await browser.newPage({
+        viewport:{width,height:width<800?844:800},offline:true,
+        reducedMotion:"reduce",colorScheme:theme
       });
-      p.setDefaultTimeout(3500);
-      p.on("pageerror", (e) => {
-        console.error(e);
-        process.exitCode = 1;
-      });
-      await p.goto(pathToFileURL("../docs/index.html").href);
-      await p.evaluate(() => document.fonts.ready);
-      await p.waitForTimeout(430);
-      assert(
-        await p.evaluate(
-          () =>
-            document.body.scrollWidth <= innerWidth &&
-            [
-              ...document.querySelectorAll(
-                ".panel,.step,.track,.terminal,.feature,.actions,.tabs",
-              ),
-            ].every((x) => x.scrollWidth <= x.clientWidth + 1),
-        ),
-      );
-      for (const tab of ["#chatTab", "#wakeTab"]) {
-        await p.click(tab);
-        await p.click(".play");
-        await p.waitForSelector(".panel .effort-menu.shown .step[aria-checked=true]");
-        assert(await p.isVisible("#chat"));
-        await p.keyboard.press("Escape");
-        assert.equal(await p.evaluate(() => document.activeElement.id), "effort");
+      page.setDefaultTimeout(4000);
+      const errors=[];
+      page.on("pageerror",e=>errors.push(e.message));
+      page.on("request",r=>{if (/^https?:/.test(r.url())) errors.push(r.url());});
+      await page.goto(new URL("../../docs/index.html",import.meta.url).href);
+      await page.waitForSelector("iframe[data-ready=yes]");
+      const ui=page.frames()[1];
+      await ui.evaluate(()=>document.fonts.ready);
+      for(const lang of ["en","zh-CN"]) {
+        await page.evaluate(()=>document.fonts.ready);
+        assert.equal(await page.getAttribute("html","lang"),lang);
+        assert.equal(await page.getAttribute("body","data-theme"),theme);
+        assert.equal(await ui.getAttribute("html","data-theme"),theme);
+        await page.waitForTimeout(150);
+        const metrics=await page.evaluate(()=>{
+          const sheet=document.querySelector("iframe"), panel=sheet.contentDocument;
+          const frames=[...document.querySelectorAll(".moments button")].map(b=>b.getBoundingClientRect());
+          return {width:document.body.scrollWidth, panelWidth:panel.body.scrollWidth,
+            space:sheet.clientWidth, bottom:sheet.getBoundingClientRect().bottom+scrollY,
+            overlap:frames.some((b,i)=>i && b.left<frames[i-1].right-1),
+            clip:panel.body.scrollHeight-sheet.clientHeight};
+        });
+        assert(metrics.width<=width && metrics.panelWidth<=metrics.space+1 &&
+          !metrics.overlap && metrics.clip<=2 && (width!==1280 || metrics.bottom<=800),
+          JSON.stringify({width,lang,metrics}));
+        await page.click("#lang");
       }
-      for (const n of await p.locator(".network button").all()) {
-        await n.click();
-        assert.equal(await n.getAttribute("aria-pressed"), "true");
-      }
-      await p.click(".sim button");
-      assert((await p.innerText(".timer")).includes("300"));
-      await p.click(".sample summary");
-      await p.click(".terminal .tabs button:nth-of-type(2)");
-      assert((await p.innerText(".terminal pre")).includes("AGENTS"));
-      await p.click(".theme");
-      await p.close();
+      await page.click("#beat");
+      assert.match(await page.innerText("#remaining"),/05:00/);
+      await page.click("#beat");
+      assert.match(await page.innerText("#remaining"),/00:00/);
+      await page.click('[data-act="ask"]');
+      assert.equal(await ui.locator("article.ag.open").count(),1);
+      await page.click('[data-act="level"]');
+      assert.equal(await ui.innerText("#effort"),"xhigh");
+      await ui.click("#applyConfig");
+      await ui.waitForSelector(".toast");
+      await page.click('[data-act="reply"]');
+      assert.match(await ui.innerText("article.cx.open .tag"),/high/);
+      await page.click("#theme");
+      assert.notEqual(await ui.getAttribute("html","data-theme"),theme);
+      assert.deepEqual(errors,[]);
+      console.log("PASS",width,theme);
+      await page.close();
     }
   }
-  console.log("PASS Pages");
-} finally {
-  await browser.close();
-}
+} finally { await browser.close(); }

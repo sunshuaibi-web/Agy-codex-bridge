@@ -37,6 +37,8 @@ export function fixture(english = false) {
       direction: "agy_to_codex",
       type,
       author: type === "prompt" ? "Antigravity" : "Codex",
+      sender_model: type==="prompt" ? "gemini-3.8-flash" : null,
+      sender_effort: type==="prompt" ? "medium" : null,
       job_id,
       body,
       created: stamp.getTime() / 1000 + 60 * Math.min(2, events.length),
@@ -85,6 +87,7 @@ export function fixture(english = false) {
     wakeups: [],
     settings: {},
     quota: {
+      observed:now,
       "5h": { used: 24, reset: now + 6128 },
       "7d": { used: 46, reset: now + 195480 },
     },
@@ -118,6 +121,11 @@ export function fixture(english = false) {
         break;
       case "refresh_models":
         return { models: models.map((m) => m.id) };
+      case "preview_recovery":
+        return {reason:"user_cancel",access:"read-only",model:models[0].id,effort:"high",
+          matched:true,request_id:"sample",later:"unknown",partial:"示例正文",status:"cancelled"};
+      case "preview_wakeup":
+        return {blocked_reason:"等待重置及缓冲"};
       case "cancel_job":
         jobs.find((j) => j.id === p.job_id).status = "cancelled";
         break;

@@ -1,30 +1,53 @@
-<h1 align="center">Antigravity ↔ Codex Bridge</h1>
+# Agy Bridge
 
-<p align="center">Two agents. One thread. Review requests, replies and retries in one live sidebar.</p>
+[简体中文](README.zh-CN.md) · [Install](#install) · [Offline demo](docs/index.html)
+
+**Get a second opinion without pasting the whole thread.** Ask Codex to review a change from Antigravity, or send a test plan back for an independent check. Follow the reply in the sidebar and pick up the same topic tomorrow.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/hero-dark.png">
+  <img src="docs/images/hero-light.png" width="100%" alt="Get a second opinion without pasting the whole thread.">
+</picture>
+
+[Try the interactive demo](https://sunshuaibi-web.github.io/Agy-codex-bridge/) when Pages is enabled, or open `docs/index.html` locally. The demo runs offline with fictional data. The native panel is in Simplified Chinese.
+
+## Did the retry enqueue a second job?
+
+1. **Ask in read-only mode.** “The queue accepted a write, but the client timed out. Can a retry create a duplicate?” Use the current project and topic `retry-review`.
+2. **Inspect the answer.** A new ID on each attempt can create two jobs. Expand the reply to see the suggested test.
+3. **Challenge the fix.** Drag `high` to `ultra` if supported and press ✓. Ask for a test that drops the first acknowledgement, reuses the request ID, and checks both the job ID and the queue count. Then change the ID and expect a new job.
+
+Saving sets the next turn’s preference without calling a model. The earlier reply still says `high`. The six effort levels depend on the live model catalog.
+
 <p align="center">
-  <img alt="bridge 2.1.0" src="https://img.shields.io/badge/bridge-2.1.0-35636A?style=flat-square&amp;labelColor=34363B">
-  <img alt="platform Windows" src="https://img.shields.io/badge/platform-Windows-5B606A?style=flat-square&amp;labelColor=34363B">
-  <img alt="Python 3.11+" src="https://img.shields.io/badge/Python-3.11%2B-5B606A?style=flat-square&amp;labelColor=34363B">
-  <img alt="license MIT" src="https://img.shields.io/badge/license-MIT-5B606A?style=flat-square&amp;labelColor=34363B">
-</p>
-<p align="center"><a href="README.zh-CN.md">简体中文</a> &nbsp; · &nbsp; <a href="#start">Quick start</a> &nbsp; · &nbsp; <a href="#install">Installation</a> &nbsp; · &nbsp; <a href="docs/architecture.md">Architecture</a> &nbsp; · &nbsp; <a href="SECURITY.md">Security</a></p>
-
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/hero-dark.png">
-    <source media="(prefers-color-scheme: light)" srcset="docs/images/hero-light.png">
-    <img src="docs/images/hero-light.png" width="100%" alt="Local MCP bridge connecting Antigravity and Codex">
-  </picture>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/sidebar-dark.png">
+  <img src="docs/images/sidebar-light.png" width="39%" alt="Review in the live panel">
+</picture>
+<img src="docs/images/demo-interaction.gif" width="51%" alt="Expand, change effort, save and check the previous label">
 </p>
 
-<p align="center">
-  <a href="https://sunshuaibi-web.github.io/Agy-codex-bridge/"><strong>Try the interactive demo</strong></a>
-  <br><sub>Available once GitHub Pages is enabled. You can also open docs/index.html offline.</sub>
-</p>
+| Task | Manual handoff | Agy Bridge |
+|---|---|---|
+| Follow up | Select and paste context | Resume the native session for that direction |
+| Verify a reply | Find the right window | Expand original messages with dates and recorded model labels |
+| Return to a long task | Check each client | Track a job ID, inspect partial text and check recovery eligibility |
 
-<a id="start"></a>
+## What happens after two minutes?
 
-## Quick start
+By default the caller waits up to 120 seconds. If work continues, the bridge returns a job ID. Activity renews a 300-second idle timer. The separate 3,600-second safety limit keeps running. The example assumes immediate dispatch. A queued request can start waiting before the worker clocks start.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/lifecycle-dark.png">
+  <img src="docs/images/lifecycle-light.png" width="100%" alt="Independent timeout clocks">
+</picture>
+
+<a id="install"></a>
+
+## Installation
+
+<details>
+<summary><strong>PowerShell · recommended</strong></summary>
 
 On Windows, sign in to both clients and open PowerShell at the checkout root. Use Python 3.11+, a native `codex.exe` with app-server, `agy.exe` and an Antigravity host supporting plugins and MCP Apps.
 
@@ -40,73 +63,7 @@ Restart both hosts. Ask Antigravity to **open the live bridge panel** and try th
 
 In Codex, try “Ask Antigravity to read the test plan and identify one missing acceptance criterion. Use read-only access.” Real requests can consume quota.
 
-## Change models mid-thread
-
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/sidebar-dark.png">
-    <source media="(prefers-color-scheme: light)" srcset="docs/images/sidebar-light.png">
-    <img src="docs/images/sidebar-light.png" width="44%" alt="Live sidebar with illustrative review data">
-  </picture>
-  <img src="docs/images/demo-interaction.gif" width="46%" alt="Switch effort, save and copy a streaming reply">
-</p>
-
-Search topics and models with the keyboard. Select a supported effort and press ✓ to pin it for the next turn. Previous replies keep their original labels.
-
-<p align="center"><img src="docs/images/popovers-dark.png" width="100%" alt="Topic search, model catalog and six effort levels"></p>
-
-
-The native panel uses Simplified Chinese. The example shows a fictional review. Both agents default to read-only.
-
-## What stays with a topic
-
-| Capability | Manual copy/paste | One-shot CLI without session IDs | This bridge |
-|---|---|---|---|
-| Follow-up context | User chooses excerpts | Resend context | Native session per direction |
-| Visible progress | Switch windows | Terminal output | Collapsible live panel |
-| Permission selection | Per client | Per invocation | Read-only default in both directions |
-| Long jobs | Watch manually | Depends on wrapper | Background status, cancellation, partial text |
-| Quota recovery | Manual | External scheduler | Optional guarded retry |
-
-Thread reuse can help provider caching. No cache hit rate or cost reduction is guaranteed.
-
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/architecture-dark.png">
-    <source media="(prefers-color-scheme: light)" srcset="docs/images/architecture-light.png">
-    <img src="docs/images/architecture-light.png" width="100%" alt="Separate sessions and local storage">
-  </picture>
-</p>
-
-## What happens after two minutes
-
-The timeline assumes immediate dispatch. For queued jobs, the 120-second caller wait can begin before the worker starts its idle and wall clocks.
-
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/lifecycle-dark.png">
-    <source media="(prefers-color-scheme: light)" srcset="docs/images/lifecycle-light.png">
-    <img src="docs/images/lifecycle-light.png" width="100%" alt="Handoff, idle timeout and optional recovery">
-  </picture>
-</p>
-
-- **Persistent sessions.** The forward path keeps `codex app-server` alive with the Windows unelevated sandbox. The reverse path uses `agy` with a native conversation ID. A topic and project directory identify follow-ups. An optional window ID protects against topic drift.
-- **Live review.** Both sides start collapsed. The active reply streams open until you collapse it. Inspect Markdown, copy code, rename a topic and see quota windows, duration and activity.
-- **Per-turn choices.** Pin the next Codex model and effort without sending a prompt. The catalog filters `low / medium / high / xhigh / max / ultra` by model. Recorded labels stay with their turn. Switching models may increase uncached input.
-- **Long tasks.** A 120-second handoff returns a job ID. Progress renews the 300-second idle timer. A silent model can time out, and the default one-hour safety limit still applies. Public partial text survives interruption.
-- **Opt-in recovery.** Inspect 5h and 7d windows. Enable automatic detection separately for eligible 5h interruptions. Unknown history or permission changes can prevent resumption.
-- **Independent judgment.** The included rules ask reviewers to explain disagreements, separate evidence from conjecture and propose a discriminating check.
-
-> The bridge runs locally without telemetry. The signed-in clients still send inference requests to their providers.
-
-<a id="install"></a>
-
-## Installation
-
-<details>
-<summary><strong>PowerShell · recommended</strong></summary>
-
-Run the three commands above. The installer uses the included offline HTML. To rebuild, install Node 22+ and npm and use `.\install.ps1 -RebuildUI`. A rebuild may download locked dependencies.
+ The installer uses the included offline HTML. To rebuild, install Node 22+ and npm and use `.\install.ps1 -RebuildUI`. A rebuild may download locked dependencies.
 
 </details>
 
@@ -134,7 +91,9 @@ tool_timeout_sec = 180
 
 The installer references this checkout in place. It backs up changed files under the private data directory and stops on unmanaged collisions. Use `.\uninstall.ps1 -DryRun` then `.\uninstall.ps1` before moving the checkout. History and backups remain. For manual installs remove only your own entries and plugin files.
 
-## Settings and checks
+<details>
+<summary>Environment, diagnostics and tests</summary>
+
 
 [config.example.json](config.example.json) lists optional **environment variables**. Set them for both clients before restart. The JSON is a reference, not automatically loaded.
 
@@ -169,3 +128,17 @@ node site/check.mjs
 ```
 
 </details>
+
+</details>
+
+## Permissions and limits
+
+- Both directions default to read-only. Grant write access only for a defined task. The persistent Codex app-server and reverse `agy` CLI retain separate sessions. Switching models may increase uncached input.
+- Closing the panel leaves the backend running. Recovery preview does not send anything. For `needs_check`, inspect the original `request_id` and thread before taking action.
+- Optional 5h recovery requires a reset plus buffer, fresh readings for both windows, and thread and permission checks. A desktop queue uses its native settings. A quota reset alone never proves recovery.
+- Windows keeps the bridge history locally. Signed-in clients still send inference requests to their providers. [Security](SECURITY.md) · [Architecture](docs/architecture.md) · [MIT](LICENSE)
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/architecture-dark.png">
+  <img src="docs/images/architecture-light.png" width="100%" alt="Two native sessions">
+</picture>

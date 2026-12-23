@@ -83,21 +83,12 @@ if (process.argv.includes("--site")) {
     target: "es2022",
     legalComments: "none",
   });
-  const frame = template
-    .slice(template.indexOf("<main"), template.indexOf("</main>") + 7)
-    .replace('<main class="panel">', '<div class="panel compact">')
-    .replace("</main>", "</div>");
-  const page =
-    '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Agy Bridge — Two agents. One thread.</title><style>' +
-    css +
-    read("site/site.css") +
-    '</style><body><main></main><template id="demo">' +
-    frame +
-    "</template><script>" +
-    script(site.outputFiles[0].text) +
-    "</script><!--" +
-    read("THIRD_PARTY_NOTICES.txt").replaceAll("--", "–") +
-    "--></body></html>";
+  const page = read("site/index.html")
+    .replace("MARK", () => template.match(/<svg class="fold".*?<\/svg>/s)[0])
+    .replace("/*FONTS*/", () => fonts + read("site/site.css"))
+    .replace("/*APP*/", () => "window.samplePanel=" + JSON.stringify(panel).replaceAll("<","\\u003c") +
+      ";\n" + script(site.outputFiles[0].text));
   await mkdir("../docs", { recursive: true });
-  await writeFile("../docs/index.html", page);
+  await writeFile("../docs/index.html", page + "<!--" +
+    read("THIRD_PARTY_NOTICES.txt").replaceAll("--", "—") + "-->");
 }

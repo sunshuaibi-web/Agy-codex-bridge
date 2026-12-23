@@ -68,6 +68,34 @@ try {
   for (const theme of ["dark", "light"]) {
     const { page, ui } = await open(424, 970, theme);
     assert.equal(await ui.locator("article.open").count(), 1);
+    await page.setViewportSize({width:320,height:790});
+    await page.evaluate(()=>{
+      f.data.quota["5h"].used=99.8;
+      f.data.quota["7d"].used=100;
+      f.data.quota.observed=Date.now()/1000-134;
+    });
+    await ui.waitForFunction(()=>document.querySelector(".q b").textContent==="0.2%");
+    assert.deepEqual(await ui.locator(".q em").allTextContents(),["偏低","用尽"]);
+    assert.match(await ui.innerText("#qerr"),/距今 2 分钟/);
+    assert(await ui.evaluate(()=>[...document.querySelectorAll(".q,.q small,.tick")].every(n=>n.scrollWidth<=n.clientWidth+1)));
+    await ui.click(".tick-labels button:last-child");
+    await ui.evaluate(()=>{
+      Object.defineProperty(document,"hidden",{configurable:true,value:true});
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    const paused=await page.evaluate(()=>{
+      f.data.quota={};
+      f.add("b","delta","\\n\\nresume-marker");
+      return f.polls;
+    });
+    await page.waitForTimeout(1450);
+    assert.equal(await page.evaluate(()=>f.polls),paused);
+    await ui.evaluate(()=>{delete document.hidden;document.dispatchEvent(new Event("visibilitychange"))});
+    await ui.waitForFunction(()=>document.querySelector(".q small").textContent==="暂未获取");
+    assert.equal(await ui.innerText("#effort"),"ultra");
+    assert.equal(await ui.locator("article").count(),4);
+    assert.equal((await ui.innerText(".live .md")).split("resume-marker").length,2);
+    await ui.click(".tick-labels button:nth-child(3)");
     const wait = async () => {
       const before = await page.evaluate(() => f.polls);
       await page.waitForFunction((n) => f.polls > n, before);
@@ -93,6 +121,7 @@ try {
       await page.mouse.down();
       for (const [index, level] of efforts.entries()) {
         await page.mouse.move(x(index), y, { steps: 4 });
+        await ui.waitForFunction(level=>document.querySelector("#effort").textContent===level,level);
         assert.equal(await ui.innerText("#effort"), level);
         assert.equal(await ui.getAttribute("#effortSlider", "aria-valuetext"), level);
         assert.equal(await ui.innerText(".tick[aria-pressed=true]"), level);
@@ -185,6 +214,9 @@ try {
     await ui.locator(".toast").first().hover();
     await page.waitForTimeout(5000);
     assert.equal(await ui.locator(".toast").count(), 1);
+    await ui.click(".recovery summary");
+    await ui.waitForSelector(".recovery pre");
+    assert.match(await ui.innerText(".recovery"),/勿重复投递/);
     await ui.click("#renameTopic");
     await ui.fill("#renameInput", "Revision");
     await wait();

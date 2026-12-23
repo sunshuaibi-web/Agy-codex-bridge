@@ -1,30 +1,53 @@
-<h1 align="center">Antigravity ↔ Codex Bridge</h1>
+# Agy Bridge
 
-<p align="center">两位 Agent，一条任务线。在同一个侧栏查看请求、回复和续跑进度。</p>
+[English](README.md) · [安装](#install) · [离线演示](docs/index.html)
+
+**让另一个 Agent 复核，不用再搬运整段对话。** 在 Antigravity 里请 Codex 复核改动，也可以从 Codex 把测试计划交给 Antigravity 挑错。侧栏显示双方原话，明天回到原主题还能接着问。
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/hero-dark.png">
+  <img src="docs/images/hero-light.png" width="100%" alt="让另一个 Agent 复核，不用再搬运整段对话。">
+</picture>
+
+开启 Pages 后可[在线试用](https://sunshuaibi-web.github.io/Agy-codex-bridge/)，也可直接用浏览器打开本地 `docs/index.html`。示例使用虚构数据，全程离线。官网支持中英切换，面板使用简体中文。
+
+## 回执丢了，重试会不会重复入队？
+
+1. **发起只读复核。** 在当前项目用主题 `retry-review` 追问“服务端已完成写入，客户端却超时，重试会不会创建两个任务？”
+2. **展开原始答复。** 如果每次重试都生成新标识，队列可能多出一条记录。展开卡片查看建议的回归测试。
+3. **把结论变成验收条件。** 在支持相应档位的模型上从 `high` 拖到 `ultra`，点 ✓。请它模拟第一次回执丢失，用原请求标识重试，核对任务 ID 相同且队列只有一条记录。再换新标识，确认新任务仍能入队。
+
+保存只设置下轮偏好，不发起模型调用。旧回复仍标记 `high`。六档强度按实时目录提供的模型能力开放。
+
 <p align="center">
-  <img alt="bridge 2.1.0" src="https://img.shields.io/badge/bridge-2.1.0-35636A?style=flat-square&amp;labelColor=34363B">
-  <img alt="platform Windows" src="https://img.shields.io/badge/platform-Windows-5B606A?style=flat-square&amp;labelColor=34363B">
-  <img alt="Python 3.11+" src="https://img.shields.io/badge/Python-3.11%2B-5B606A?style=flat-square&amp;labelColor=34363B">
-  <img alt="license MIT" src="https://img.shields.io/badge/license-MIT-5B606A?style=flat-square&amp;labelColor=34363B">
-</p>
-<p align="center"><a href="README.md">English</a> &nbsp; · &nbsp; <a href="#start">快速开始</a> &nbsp; · &nbsp; <a href="#install">安装方式</a> &nbsp; · &nbsp; <a href="docs/architecture.md">架构</a> &nbsp; · &nbsp; <a href="SECURITY.md">安全</a></p>
-
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/hero-dark.png">
-    <source media="(prefers-color-scheme: light)" srcset="docs/images/hero-light.png">
-    <img src="docs/images/hero-light.png" width="100%" alt="Antigravity 与 Codex 双向本地桥接">
-  </picture>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/sidebar-dark.png">
+  <img src="docs/images/sidebar-light.png" width="39%" alt="侧栏中的重试复核">
+</picture>
+<img src="docs/images/demo-interaction.gif" width="51%" alt="展开答复、调档、保存、核对旧标签">
 </p>
 
-<p align="center">
-  <a href="https://sunshuaibi-web.github.io/Agy-codex-bridge/"><strong>打开交互演示</strong></a>
-  <br><sub>启用 GitHub Pages 后可访问，也可直接在本机打开 docs/index.html。</sub>
-</p>
+| 场景 | 手动交接 | Agy Bridge |
+|---|---|---|
+| 追问 | 重新挑选、粘贴上下文 | 按方向续接各自的原生会话 |
+| 核对回复 | 切窗口找原文 | 展开带日期、已记录模型与档位的原始消息 |
+| 回到长任务 | 分别查看两端状态 | 凭任务 ID 跟踪、查看部分正文和续跑条件 |
 
-<a id="start"></a>
+## 两分钟后，任务还在跑吗？
 
-## 快速开始
+默认等待 120 秒后，尚未结束的任务返回任务 ID。每次活跃事件刷新 300 秒空闲计时，独立的 3,600 秒总时限持续计时。图示假设立即派发，排队时调用方可能先开始等待。
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/lifecycle-dark.png">
+  <img src="docs/images/lifecycle-light.png" width="100%" alt="三个并行计时器">
+</picture>
+
+<a id="install"></a>
+
+## 安装方式
+
+<details>
+<summary><strong>PowerShell 一键安装（推荐）</strong></summary>
 
 在 Windows 上登录两端客户端，从仓库根目录打开普通 PowerShell。需要 Python 3.11+、支持 app-server 的原生 `codex.exe`、`agy.exe` 和支持插件与 MCP Apps 的 Antigravity。
 
@@ -40,73 +63,7 @@ python doctor.py
 
 也可以从 Codex 发起反向任务，例如“请让 Antigravity 只读检查测试计划，指出一条遗漏的验收条件”。真实请求可能消耗额度。
 
-## 在同一主题里切换模型
-
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/sidebar-dark.png">
-    <source media="(prefers-color-scheme: light)" srcset="docs/images/sidebar-light.png">
-    <img src="docs/images/sidebar-light.png" width="44%" alt="实时侧栏与虚构审阅示例">
-  </picture>
-  <img src="docs/images/demo-interaction.gif" width="46%" alt="切换档位、保存、流式输出和复制代码">
-</p>
-
-展开主题或模型搜索框，按方向键选择，按 Esc 返回。点亮信号柱后用 ✓ 保存，下一轮生效。已完成的回复保留原模型和档位。
-
-<p align="center"><img src="docs/images/popovers-dark.png" width="100%" alt="主题、模型与六档思考强度"></p>
-
-
-图中为虚构审阅示例。双方默认只读，点击时间线上的消息可展开正文。
-
-## 一个主题保留哪些信息
-
-| 能力 | 手工复制粘贴 | 每次新启 CLI 且不保存会话 ID | 本桥接 |
-|---|---|---|---|
-| 续聊上下文 | 手动选择片段 | 重新传入 | 双向各自保留原生会话 |
-| 查看进度 | 切换窗口 | 终端输出 | 可折叠实时面板 |
-| 权限选择 | 分别设置 | 每次调用设置 | 双向默认只读 |
-| 长任务 | 手动跟进 | 取决于包装脚本 | 后台状态、取消与部分正文 |
-| 限额恢复 | 手动 | 另配调度 | 可选、带校验的续跑 |
-
-线程复用有利于保留上下文。提示缓存由服务端决定，不承诺命中比例或费用降幅。
-
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/architecture-dark.png">
-    <source media="(prefers-color-scheme: light)" srcset="docs/images/architecture-light.png">
-    <img src="docs/images/architecture-light.png" width="100%" alt="双向独立会话与本地存储">
-  </picture>
-</p>
-
-## 长任务如何接续
-
-前台等待与任务执行可以重叠。图示为立即派发的默认情形。排队时，120 秒按调用等待计算，空闲和墙钟限制从实际执行开始计时。
-
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/lifecycle-dark.png">
-    <source media="(prefers-color-scheme: light)" srcset="docs/images/lifecycle-light.png">
-    <img src="docs/images/lifecycle-light.png" width="100%" alt="后台交接、空闲超时与可选续跑">
-  </picture>
-</p>
-
-- **持久线程与免提权运行**。正向常驻 `codex app-server`，Windows 使用 unelevated 沙箱，正常运行无需 UAC 提权。反向通过 `agy` 续接原生会话。相同工作目录和主题延续上下文，传入窗口 ID 可防止主题措辞漂移导致误开线程。
-- **可折叠实时侧栏**。双方历史消息默认折叠，正在输出的回复自动展开，手动收起后保持。支持 Markdown、复制代码、内联改名、耗时与活跃心跳。
-- **按主题切换模型和思考强度**。面板保存偏好不发起模型调用，下轮生效。按目标模型能力过滤 `low / medium / high / xhigh / max / ultra` 六档。历史标签随轮次固定。切换模型可能增加未缓存输入。
-- **活跃空闲看门狗**。120 秒交接后可用任务 ID 查询。持续收到思考状态、工具或正文事件就刷新 300 秒空闲计时。完全静默仍可能超时，默认安全上限为一小时。中断后保留已收到的公开正文。
-- **自选额度恢复**。查看 5h 和 7d 窗口。打开自动检测后，可尝试续跑符合条件的 5h 中断任务。历史或权限无法核实时可能拒绝投递。
-- **科研与工程透明协作**。允许双方提出竞争假说、质疑证据、说明分歧并提出关键验证。执行任务围绕验收条件收敛。
-
-> 桥接本身在本机运行，不收集遥测。已登录的客户端仍会向模型服务商发送推理请求。
-
-<a id="install"></a>
-
-## 安装方式
-
-<details>
-<summary><strong>PowerShell 一键安装（推荐）</strong></summary>
-
-执行开头三条命令。默认直接使用仓库内离线 HTML。若需重建，安装 Node 22+ 和 npm 后执行 `.\install.ps1 -RebuildUI`，可能下载锁定版本的依赖。
+默认直接使用仓库内离线 HTML。若需重建，安装 Node 22+ 和 npm 后执行 `.\install.ps1 -RebuildUI`，可能下载锁定版本的依赖。
 
 </details>
 
@@ -134,7 +91,9 @@ tool_timeout_sec = 180
 
 安装器直接引用当前仓库。修改前在本机数据目录备份原文件，遇到同名未托管配置会停止。移动仓库前执行 `.\uninstall.ps1 -DryRun` 预览，再执行 `.\uninstall.ps1`。历史数据和备份保留。手动安装时请仅移除自己添加的配置和插件文件。
 
-## 配置与体检
+<details>
+<summary>环境变量、体检与测试</summary>
+
 
 [config.example.json](config.example.json) 列出可选**环境变量**，供两端客户端启动前设置。程序不会自动读取这个示例文件。
 
@@ -169,3 +128,17 @@ node site/check.mjs
 ```
 
 </details>
+
+</details>
+
+## 权限与边界
+
+- 双向默认只读，按任务显式授权写入。正向常驻 Codex app-server 和反向 `agy` CLI 分别保留原生会话。跨模型切换可能增加未缓存输入。
+- 隐藏面板后后台任务照常运行。续跑预览不会发起投递。遇到 `needs_check`，先核对原 `request_id` 和原线程。
+- 可选 5h 续跑须经过重置和缓冲、双窗口新鲜额度、线程及权限核验。桌面队列使用原生设置。倒计时归零仍需重读额度。
+- 桥接历史留在本机。已登录的客户端仍会向服务商发送推理请求。[安全说明](SECURITY.md) · [架构](docs/architecture.md) · [MIT 许可](LICENSE)
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/architecture-dark.png">
+  <img src="docs/images/architecture-light.png" width="100%" alt="双向独立会话">
+</picture>

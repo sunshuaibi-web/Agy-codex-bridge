@@ -15,7 +15,7 @@ import agy_client
 import wakeup_daemon as wake
 from bridge_env import (DEFAULT_AGY_MODEL, CONFIG, HIDDEN, build_env, find_agy_exe, find_codex_exe,
                         resolve_cwd, resolve_topic, now_iso, norm_cwd, topic_key_norm, log_err)
-from codex_client import Client, UnknownDelivery, resolve_config, EFFORTS, Watchdog
+from codex_client import quota_due, Client, UnknownDelivery, resolve_config, EFFORTS, Watchdog
 from store import ROOT, Store, DEFAULTS, DIRECTIONS, packed, pid_dead
 
 def run_codex_review(args: dict[str, Any]) -> tuple[str, bool]:
@@ -442,7 +442,6 @@ class Bridge:
         def worker():
             try:
                 self.client.quota(force)
-                self.store.set("quota_error",None)
             except Exception as exc:
                 self.store.set("quota_error",str(exc))
             finally:
@@ -474,7 +473,12 @@ class Bridge:
         active_rows=s.rows("SELECT id,conversation FROM jobs WHERE status IN ('queued','running','stopping') ORDER BY created DESC LIMIT 1")
         active_job=active_rows[0] if active_rows else None
         quota=s.get("quota_cache_json",{})
-        if args.get("force_quota") or time.time()-quota.get("observed",0)>60:
+        refresh=s.get("quota_refresh",{})
+        queue=s.rows("SELECT * FROM wakeups ORDER BY id DESC LIMIT 50")
+        for w in queue:
+            if w["status"]=="waiting":
+                w.update(wake.preview(s,w,quota,refresh,time.time()))
+        if quota_due(quota,refresh,time.time(),bool(args.get("force_quota"))):
             self.refresh(bool(args.get("force_quota")))
         return dict(models=catalogs.get(scope["cwd"],{}) if scope else {},topics=topics,conversation=cid,
                     active_job_id=active_job["id"] if active_job else "",
@@ -484,11 +488,41 @@ class Bridge:
                         coalesce(duration_sec,? - started_at) duration_sec,
                         json_extract(meta,'$.model') model,json_extract(meta,'$.effort') effort
                         FROM jobs WHERE conversation=? ORDER BY created DESC""",(time.time(),cid)),
-                    quota=quota,quota_error=s.get("quota_error"),settings={k:s.get(k) for k in DEFAULTS if k!="quota_cache_json"},
-                    wakeups=s.rows("SELECT * FROM wakeups ORDER BY id DESC LIMIT 50"),recent=wake.recent(),daemon=wake.status(s))
+                    quota=quota,quota_refresh={k:refresh.get(k,0) for k in ("failures","retry_at")},quota_error=s.get("quota_error"),settings={k:s.get(k) for k in DEFAULTS if k!="quota_cache_json"},
+                    wakeups=queue,recent=wake.recent(),daemon=wake.status(s))
     def action(self,a):
         action=a["action"]
         p=a.get("payload") or {}
+        if action=="preview_wakeup":
+            s=self.store
+            rows=s.rows("SELECT * FROM wakeups WHERE id=? AND status='waiting'",(int(p["id"]),))
+            if not rows:
+                raise ValueError("预约已处理")
+            return wake.preview(s,rows[0],s.get("quota_cache_json",{}),s.get("quota_refresh",{}),time.time(),True)
+        if action=="preview_recovery":
+            rows=self.store.rows("""SELECT j.*,c.codex_prefs FROM jobs j JOIN conversations c ON j.conversation=c.id
+                WHERE j.id=? AND j.conversation=? AND j.status IN ('failed','cancelled','needs_check')""",
+                (p["job_id"],int(p["conversation_id"])))
+            if not rows:
+                raise ValueError("无可预览的中断任务")
+            j=rows[0]
+            original=self.store.rows("SELECT id,status FROM jobs WHERE request_id=?",(j["request_id"],))
+            match=original==[dict(id=j["id"],status=j["status"])]
+            forward=j["direction"]=="agy_to_codex"
+            later="unknown"
+            if forward and j["thread_id"] and j["turn_id"]:
+                later=wake.has_turn_after(j["thread_id"],j["turn_id"])
+            meta=json.loads(j["meta"] or "{}")
+            cfg=dict(meta.get("baseline",meta))
+            if forward:
+                cfg.update(json.loads(j["codex_prefs"] or "{}"))
+            pending=self.store.rows("""SELECT id FROM wakeups WHERE thread_id=? AND interrupted_turn_id=?
+                AND status IN ('waiting','dispatching','queued','running','needs_check')""",(j["thread_id"],j["turn_id"]))
+            safe=match and j["status"]!="needs_check" and later=="no" and not pending
+            return dict(request_id=j["request_id"],reserved=bool(pending),matched=match,status=j["status"],later=later,
+                        partial=j["partial_reply"] or self.store.partial(j["id"]),reason=j["abort_reason"] or j["status"],
+                        last_event_ts=j["last_event_ts"],access=j["access"],model=cfg.get("model"),effort=cfg.get("effort"),
+                        prompt="请在原线程核对已有产出，只补齐中断时尚未完成的部分。保持原授权范围，不重复执行已完成的操作。" if safe else "")
         if action=="refresh_models":
             cwd=None
             if p.get("conversation_id") is not None:

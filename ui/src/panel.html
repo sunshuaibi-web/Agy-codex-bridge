@@ -19,7 +19,7 @@
     <div id="actions" hidden><button id="autoConfig">恢复自动</button><button id="refreshModels">刷新模型目录</button><button id="delTopic" disabled>删除主题</button></div>
     </div>
   </div>
-  <div class="ruler">
+  <div class="ruler prism">
     <div class="scrub">
       <span class="cursor"></span>
       <input class="slide" id="effortSlider" type="range" step="1" aria-label="下轮思考强度" disabled>
@@ -27,13 +27,13 @@
     <div class="tick-labels"></div>
   </div>
 </div>
-<div id="quota" class="quota"></div>
+<div id="quota" class="quota rings"></div>
 <div id="qerr" hidden></div>
 <section id="chat">
   <div id="active"></div>
   <div class="tools">
     <span class="total" id="messageCount">0 条消息</span>
-    <button class="expandAll" id="expandMessages">全部展开</button>
+    <button id="expandMessages">全部展开</button>
     <button class="collapse" id="collapseAll">全部收起</button>
   </div>
   <div id="messages" class="feed"><div class="empty">加载协作记录中…</div></div>

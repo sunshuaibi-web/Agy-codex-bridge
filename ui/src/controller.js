@@ -90,7 +90,11 @@ export function mount(
     tickLabels.append(tick);
     return tick;
   });
-  let drag = null;
+  let drag = null, pendingMove, moveFrame, initialLevel, reflection;
+  const spectrum = [
+    ["#355baf","#5547bc","#6536cf","#8f2ca9","#b12869","#b3391b"],
+    ["#95c1ff","#afaaff","#c8afff","#ebafff","#ffa8cb","#ffb486"],
+  ];
   const enabledLevels = () => levels.map((_, i) => i).filter(i => !ticks[i].disabled);
 
   function syncSlider() {
@@ -109,16 +113,17 @@ export function mount(
     slider.setAttribute("aria-valuetext", valid.includes(index) ? levels[index] : "未选择");
     scale.classList.toggle("inactive", !valid.includes(index));
     scale.style.setProperty("--n", slider.value);
+    scale.style.setProperty("--day", spectrum[0][slider.value]);
+    scale.style.setProperty("--night", spectrum[1][slider.value]);
     if (slider.disabled && drag !== null) endDrag();
   }
 
-  let flashTimer = null;
   function flashRuler() {
-    scale.classList.remove("flash");
-    void scale.offsetWidth;
-    scale.classList.add("flash");
-    clearTimeout(flashTimer);
-    flashTimer = setTimeout(() => scale.classList.remove("flash"), 560);
+    if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    reflection?.cancel();
+    reflection = scale.querySelector(".cursor").animate(
+      [{filter:"brightness(1)"},{filter:"brightness(1.22)",offset:.36},{filter:"brightness(1)"}],
+      {duration:350,easing:"ease-out"});
   }
 
   function chooseLevel(index) {
@@ -127,7 +132,7 @@ export function mount(
     if (trigger.value !== levels[index]) {
       options(trigger, trigger.items, levels[index]);
       trigger.onchange();
-      flashRuler();
+      if (drag === null) flashRuler();
     }
   }
 
@@ -144,6 +149,8 @@ export function mount(
     scale.style.setProperty("--float", continuous ? pos : nearest);
   }
   function endDrag() {
+    cancelAnimationFrame(moveFrame);
+    moveFrame = null;
     const pointer = drag;
     drag = null;
     if (pointer !== null && scale.hasPointerCapture(pointer)) scale.releasePointerCapture(pointer);
@@ -155,22 +162,25 @@ export function mount(
         event.target.closest("button:disabled")) return;
     event.preventDefault();
     slider.focus({ preventScroll: true });
+    initialLevel = slider.value;
     drag = event.pointerId;
     scale.setPointerCapture(drag);
     scale.classList.add("moving");
     moveSlider(event);
   };
   scale.onpointermove = (event) => {
-    const box = scale.getBoundingClientRect();
-    if (box.width) {
-      scale.style.setProperty("--hx", Math.max(0, Math.min(box.width, event.clientX - box.left)) + "px");
-    }
-    if (event.pointerId === drag) moveSlider(event);
+    if (event.pointerId !== drag) return;
+    pendingMove = event;
+    moveFrame ??= requestAnimationFrame(() => {
+      moveFrame = null;
+      if (drag !== null) moveSlider(pendingMove);
+    });
   };
   scale.onpointerup = (event) => {
     if (event.pointerId !== drag) return;
     moveSlider(event);
     endDrag();
+    if (slider.value !== initialLevel) flashRuler();
   };
   scale.onpointercancel = scale.onlostpointercapture = (event) => {
     if (event.pointerId === drag) endDrag();
@@ -626,11 +636,11 @@ export function mount(
           failed: "预热执行失败",
         }[r.status] || "已更新",
       );
-      if (name !== "settings") force = true;
     } catch (e) {
       notify(e.message, "error");
     } finally {
       busy = false;
+      schedule(250);
     }
   }
 
@@ -763,50 +773,70 @@ export function mount(
     }
   };
 
-  function quota() {
-    if (!snapshot) return;
-    for (const [index, key] of ["5h", "7d"].entries()) {
-      const w = snapshot.quota?.[key],
-        remain = Number.isFinite(w?.used)
-          ? Math.max(0, Math.min(100, Math.round(100 - w.used)))
-          : null;
-      let block = $("quota").children[index];
-      if (!block) {
-        block = div(
-          "gauge " + (index ? "blue" : "mint"),
-          div(
-            "numbers",
-            div("line", span("", key + t(" 剩余", " left")), el("b")),
-            el("small"),
-          ),
-        );
-        $("quota").append(block);
-      }
-      block.classList.toggle("empty-quota", remain === null);
-      block.classList.toggle("depleted", remain === 0);
-      block.style.setProperty("--pct", (remain ?? 0) + "%");
-      block.querySelector("b").textContent =
-        remain === null ? "—" : remain + "%";
-      const seconds = Math.max(
-        0,
-        Math.ceil((w?.reset || 0) - Date.now() / 1000),
-      );
-      const pad = (n) => String(Math.floor(n)).padStart(2, "0");
-      const clock =
-        pad((seconds % 86400) / 3600) + ":" + pad((seconds % 3600) / 60);
-      block.querySelector("small").textContent =
-        !index && w?.used === 0 && (!w.reset || seconds >= 17880)
-          ? t("当前空闲", "Idle")
-          : w?.reset
-            ? t("重置 · ", "Reset · ") +
-              (seconds >= 86400
-                ? Math.floor(seconds / 86400) + "d " + clock
-                : clock + ":" + pad(seconds % 60))
-            : t("重置时间未知", "Reset unknown");
-      block.title = w?.reset ? new Date(w.reset * 1000).toLocaleString() : "";
+  const expired = new Map();
+  function ring(key,index) {
+    const svg = document.createElementNS("http://www.w3.org/2000/svg","svg");
+    svg.setAttribute("viewBox","0 0 60 60");
+    svg.setAttribute("aria-hidden","true");
+    for (const cls of ["bed","on"]) {
+      const path = document.createElementNS(svg.namespaceURI,"path");
+      path.setAttribute("d","M30 4a26 26 0 1 1 0 52a26 26 0 1 1 0-52");
+      path.setAttribute("pathLength","100");
+      path.setAttribute("class",cls);
+      svg.append(path);
     }
-    $("qerr").hidden = !snapshot.quota_error;
-    $("qerr").textContent = snapshot.quota_error || "";
+    const face = el("i"), head = el("header");
+    face.append(svg,el("b"));
+    head.append(span("", key+t(" 剩余"," left")),el("em"));
+    const block = div("q"+(index?" week":""),face,div("",head,el("small")));
+    $("quota").append(block);
+    return block;
+  }
+
+  function quota() {
+    if (!snapshot || document.hidden) return;
+    const now = Date.now()/1000, data = snapshot.quota;
+    const age = now-(data?.observed || now);
+    let past = false;
+    for (const [index,key] of ["5h","7d"].entries()) {
+      const w = data?.[key], known = Number.isFinite(w?.used) && w.used>=0 && w.used<=100;
+      const remain = known ? 100-w.used : null;
+      const block = $("quota").children[index] || ring(key,index);
+      block.classList.toggle("unknown",!known);
+      block.classList.toggle("alarm",known && remain<=10);
+      block.querySelector("em").textContent = !known || remain>10 ? "" :
+        remain===0 ? t("用尽","Empty") : t("偏低","Low");
+      const label = !known ? "—" : remain>0 && remain<.1 ? "<0.1%" :
+        remain>10 && remain<10.05 ? ">10%" : Number(remain.toFixed(1))+"%";
+      const face = block.querySelector("b");
+      face.textContent = label;
+      face.classList.toggle("long",label.length>=5);
+      const arc = block.querySelector(".on");
+      arc.style.visibility = remain ? "visible":"hidden";
+      arc.setAttribute("stroke-dasharray",(remain||0)+" 100");
+      const seconds = Math.max(0,Math.ceil((w?.reset||0)-now));
+      const pad = n => String(Math.floor(n)).padStart(2,"0");
+      const clock = pad(seconds%86400/3600)+":"+pad(seconds%3600/60);
+      block.querySelector("small").textContent = !known ? t("暂未获取","Unavailable") :
+        !w.reset ? t("重置时间未知","Reset unknown") : !seconds ? t("等待更新","Updating") :
+        t("重置 ","Reset ")+(seconds>=86400 ? Math.floor(seconds/86400)+"d "+clock : clock+":"+pad(seconds%60));
+      block.title = w?.reset ? new Date(w.reset*1000).toLocaleString() : "";
+      if (w?.reset && !seconds) {
+        past = true;
+        if (expired.get(key)!==w.reset) {
+          expired.set(key,w.reset);
+          if (!pollPending) schedule(0);
+        }
+      }
+    }
+    const retry = Math.ceil((snapshot.quota_refresh?.retry_at||0)-now);
+    const stale = age<0 || age>90 || past || snapshot.quota_error || retry>0;
+    $("qerr").hidden = !stale;
+    $("qerr").textContent = !stale ? "" :
+      (snapshot.quota_error && data?.observed ? t("暂未获取 · ","Unavailable · "):"")+
+      (data?.observed ?
+      t("上次读数 · 距今 "+Math.max(0,Math.floor(age/60))+" 分钟","Last reading · "+Math.floor(age/60)+"m ago") :
+      t("暂未获取","Unavailable"))+(retry>0 ? t(" · "+retry+" 秒后重试"," · Retry in "+retry+"s"):"");
   }
 
   function shortCwd(cwd) {
@@ -845,6 +875,7 @@ export function mount(
     generation++;
     cursor = 0;
     resetTopicView();
+    schedule();
   }
 
   function resetTopicView() {
@@ -1223,6 +1254,37 @@ export function mount(
   $("expandMessages").onclick = () => setAll(true);
   $("collapseAll").onclick = () => setAll(false);
 
+  function recovery(card) {
+    const details = el("details",null,"recovery");
+    const summary = el("summary","中断记录与续跑预览");
+    const content = div("");
+    details.append(summary,content);
+    card.node.append(details);
+    details.ontoggle = async () => {
+      if (!details.open) return;
+      content.textContent = "正在核对原线程…";
+      try {
+        const r = await call("panel_action",{action:"preview_recovery",payload:{
+          job_id:card.jobId,conversation_id:topic}});
+        if (!details.isConnected || !details.open) return;
+        const later = {yes:"已有后续轮次，需确认人工续聊",no:"未发现后续轮次",unknown:"人工续聊情况未知"};
+        const last = r.last_event_ts ? new Date(1000*r.last_event_ts).toLocaleString() : "未知";
+        content.replaceChildren(
+          el("p",r.reason+" · 最后活动 "+last),
+          el("p","原请求 "+(r.request_id||"未知")+" · "+(r.matched?r.status:"无法匹配")),
+          el("p",later[r.later]+(r.reserved?" · 已有续跑记录，先核对队列":"")),
+          el("p","桥接续跑预估 · "+[r.model||"默认",r.effort||"默认",r.access].join(" · ")),
+          el("strong","已收正文"),el("pre",r.partial||"暂无正文"));
+        if (r.prompt) {
+          content.append(el("p",r.prompt),button("复制增量续跑提示",async()=>{
+            try { await navigator.clipboard.writeText(r.prompt); notify("已复制，未发送"); }
+            catch { notify("请手动选中并复制提示","error"); }
+          }));
+        } else content.append(el("p","请先核实原 request_id 与线程记录，勿重复投递。"));
+      } catch (e) { content.textContent = e.message; }
+    };
+  }
+
   function renderMessages(data) {
     const jobs = new Map(data.jobs.map((j) => [j.id, j]));
     const firstLoad = !bubbles.size;
@@ -1251,7 +1313,14 @@ export function mount(
       if (e.sender_model) card.senderModel = e.sender_model;
       if (e.sender_effort) card.senderEffort = e.sender_effort;
     }
-    for (const card of bubbles.values()) updateCard(card, jobs.get(card.jobId));
+    const errors = new Set([...bubbles.values()].filter(c=>c.kind==="error").map(c=>c.jobId));
+    for (const card of bubbles.values()) {
+      const job = jobs.get(card.jobId);
+      updateCard(card, job);
+      if (["failed","needs_check","cancelled"].includes(job?.status) &&
+          (card.kind==="error" || (!errors.has(card.jobId) && card.kind==="prompt")) &&
+          !card.node.querySelector(".recovery")) recovery(card);
+    }
     const count = bubbles.size + t(" 条消息", " messages");
     if ($("messageCount").textContent !== count)
       $("messageCount").textContent = count;
@@ -1444,8 +1513,14 @@ export function mount(
     options(recent, recentItems, selected);
     $("reserve").disabled = !data.recent.length || !recent.value;
 
-    const signature = JSON.stringify(data.wakeups);
-    if ($("queue").dataset.signature === signature) return;
+    const signature = JSON.stringify(data.wakeups,(key,v)=>key==="next_check_at"?undefined:v);
+    if ($("queue").dataset.signature === signature) {
+      for (const w of data.wakeups) {
+        const stamp=$("queue").querySelector('[data-wake="'+Number(w.id)+'"]');
+        if (stamp && w.next_check_at) stamp.textContent=new Date(w.next_check_at*1000).toLocaleTimeString();
+      }
+      return;
+    }
     $("queue").dataset.signature = signature;
     $("queue").replaceChildren();
     if (!data.wakeups.length) {
@@ -1469,16 +1544,46 @@ export function mount(
       if (w.status === "waiting") {
         const btns = el("div", null, "btns");
         btns.append(
+          button("只读预演", async()=>{
+            try {
+              const info = await call("panel_action",{action:"preview_wakeup",payload:{id:w.id}});
+              notify(info.blocked_reason || info.pending_checks);
+            } catch (e) { notify(e.message,"error"); }
+          }),
           button("立即检查", () => action("wake_now", { id: w.id })),
           button("取消预约", () => action("cancel_wakeup", { id: w.id })),
         );
+        if (w.next_check_at) {
+          const info=el("small",(w.blocked_reason||w.pending_checks)+" · 预计复查 ");
+          const stamp=el("time",new Date(w.next_check_at*1000).toLocaleTimeString());
+          stamp.dataset.wake=w.id;
+          info.append(stamp);
+          box.append(info);
+        }
         box.append(btns);
       }
       $("queue").append(box);
     }
   }
 
+  let scheduled, connected=false, pollPending=false, again=false, idle=0;
+  function schedule(delay=0) {
+    clearTimeout(scheduled);
+    if (connected && !document.hidden) scheduled=setTimeout(poll,delay);
+  }
+  root.addEventListener("pointerdown",()=>{
+    if (idle>1) { idle=0; schedule(1200); }
+  });
+  document.addEventListener("visibilitychange",()=>{
+    root.classList.toggle("suspended",document.hidden);
+    if (document.hidden) { reflection?.cancel(); if (drag!==null) endDrag(); }
+    idle=0;
+    schedule();
+  });
   async function poll() {
+    if (document.hidden) return;
+    if (pollPending) { again=true; return; }
+    pollPending=true;
     const gen = generation;
     try {
       const request = { topic, cursor, force_quota: force };
@@ -1486,14 +1591,18 @@ export function mount(
         request.agy_conversation_id = windowId;
       force = false;
       const data = await call("panel_poll", request);
-      if (gen === generation) {
+      if (gen === generation && !document.hidden) {
+        idle = data.active_job_id || data.events.length || request.force_quota ||
+          data.jobs.some(j=>["running","queued","stopping"].includes(j.status)) ? 0 : Math.min(idle+1,5);
         render(data);
         if (gen === generation) cursor = data.cursor;
       }
     } catch (e) {
       if (gen === generation) notify(e.message, "error");
     } finally {
-      setTimeout(poll, 1200);
+      pollPending=false;
+      schedule(again || gen!==generation ? 0 : [1200,1200,2400,4800,8000,12000][idle]);
+      again=false;
     }
   }
 
@@ -1534,6 +1643,7 @@ export function mount(
       if (gen === generation) notify(e.message, "error");
     } finally {
       busy = false;
+      schedule(250);
       $("saveRename").disabled = false;
     }
   }
@@ -1570,6 +1680,7 @@ export function mount(
       if (gen === generation) notify(e.message, "error");
     } finally {
       busy = false;
+      schedule(250);
     }
   };
 
@@ -1587,6 +1698,7 @@ export function mount(
 
   $("refresh").onclick = () => {
     force = true;
+    schedule();
     notify("正在刷新官方额度…");
   };
   $("recent").onchange = () => {
@@ -1628,8 +1740,9 @@ export function mount(
     .connect()
     .then(() => {
       theme(app.getHostContext());
+      connected=true;
       poll();
-      setInterval(quota, 1000);
+      setInterval(()=>{ if (!document.hidden) quota(); },1000);
     })
     .catch((e) => {
       notify(e.message, "error");

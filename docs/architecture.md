@@ -13,9 +13,9 @@ Codex MCP          -> MCP stdio --mode antigravity -> agy stream-json
 
 1. A client calls `ask_codex` or `ask_antigravity` with an absolute project path, topic and prompt. A new request ID identifies a logical turn. Repeating the same request ID and arguments returns the original job. Do not reuse it for a new prompt.
 2. The store serializes per-topic work. A forward window ID may restore the binding even if topic wording changes. Each direction keeps its own session. A new Codex thread is bound as soon as its ID is known.
-3. At dispatch Codex chooses each field in order: explicit `override_scope="turn"`, pinned topic value, ordinary argument, thread baseline, then catalog defaults. The next turn can restore the baseline. The catalog refreshes asynchronously on a ten-minute TTL. Model availability depends on the account.
+3. At dispatch Codex chooses each field in order: explicit `override_scope="turn"`, pinned topic value, ordinary argument, thread baseline, then catalog defaults. The next turn can restore the baseline. The catalog refreshes asynchronously on a five-minute TTL. Model availability depends on the account.
 4. Codex receives the model, effort, cwd and sandbox on each turn. The client unsubscribes on exit. The reverse adapter serializes CLI sessions and persists public response text. It requires the read-only agent for default reviews.
-5. The panel polls every 1.2 seconds using a cursor. The server coalesces text by job and item. Markdown is built with DOM nodes. The host provides theme variables.
+5. The visible panel polls active jobs every 1.2 seconds and backs off to 12 seconds while idle. A hidden panel resumes from the last rendered cursor. The server coalesces text by job and item. Markdown is built with DOM nodes. The host provides theme variables.
 
 ## Time and accounting
 
@@ -26,6 +26,8 @@ Jobs record duration, activity, selection, access and available usage. Codex tot
 ## Optional recovery
 
 The daemon reads compatible local Codex history and checks the quota window, intervening turns and original authority. Automatic discovery can cover eligible native threads outside the bridge. Desktop queueing uses the native session with no promise of a model override. Recovery can fail closed after client schema changes. The standalone recovery CLI has its own execution limit. A normal bridge job does not require the daemon.
+
+Quota readers share a short SQLite lease and retry after 15, 30, 60 or 120 seconds plus jitter. A manual refresh has a five-second cooldown. The last successful sample stays timestamped. Recovery rejects failed, expired or exhausted readings and requires both windows within 90 seconds. A read-only preview cannot claim a job or guarantee delivery.
 
 ## Maintainers
 

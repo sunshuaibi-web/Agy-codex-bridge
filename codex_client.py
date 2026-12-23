@@ -1,4 +1,5 @@
 """Persistent stdio RPC transport and turn event adapter."""
+import random
 import itertools
 import json
 import queue
@@ -101,6 +102,33 @@ class TurnUsage:
         # After a last-only step we cannot subtract a stale thread total.
         self.previous=total or None
 
+
+WINDOWS=("5h","7d")
+
+def quota_valid(q):
+    if not isinstance(q,dict) or type(q.get("observed")) not in (float,int):
+        return False
+    for key in WINDOWS:
+        window=q.get(key,{})
+        if not isinstance(window,dict):
+            return False
+        used=window.get("used")
+        reset=window.get("reset")
+        if type(used) not in (float,int) or not 0<=used<=100:
+            return False
+        if reset is not None and (type(reset) not in (float,int) or not 0<reset<1e12):
+            return False
+    return True
+
+def quota_due(q,state,now,force=False):
+    if now<state.get("lease_until",0):
+        return False
+    if force:
+        return now>=state.get("manual_at",0)+5
+    if now<state.get("retry_at",0):
+        return False
+    return bool(state.get("failures") or not quota_valid(q) or not 0<=now-q.get("observed",0)<60
+                or any(q[k].get("reset") and q[k]["reset"]<=now for k in WINDOWS))
 
 def quota_windows(raw):
     buckets=raw.get("rateLimitsByLimitId") or {}
@@ -284,7 +312,9 @@ class Client:
                     if chan:
                         chan.put((msg["method"],params))
                 if msg["method"]=="account/rateLimits/updated":
-                    self.store.set("quota_cache_json",quota_windows(params))
+                    update=quota_windows(params)
+                    if quota_valid(update) and all(not update[k].get("reset") or update[k]["reset"]>update["observed"] for k in WINDOWS):
+                        self._quota_state(value=update)
         finally:
             with self.lock:
                 for f in self.pending.values():
@@ -369,14 +399,60 @@ class Client:
             worker.join()
             return self.store.get(key,{})
         return cached
+    def _quota_state(self,*,claim=False,force=False,token=None,value=None):
+        # A short SQLite lease coordinates independent panel, owner and daemon processes.
+        # Never hold the transaction across app-server I/O. A push supersedes an older RPC.
+        with self.store.db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            def read(key):
+                row=db.execute("SELECT value FROM settings WHERE key=?",(key,)).fetchone()
+                return json.loads(row[0]) if row else {}
+            def write(key,data):
+                db.execute("INSERT OR REPLACE INTO settings VALUES (?,?)",(key,json.dumps(data)))
+            state=read("quota_refresh")
+            cached=read("quota_cache_json")
+            now=time.time()
+            if claim:
+                if not quota_due(cached,state,now,force):
+                    return None,{} if state.get("failures") else cached
+                if force:
+                    state["manual_at"]=now
+                state.update(lease_until=now+60,token=time.time_ns())
+                write("quota_refresh",state)
+                return state["token"],None
+            if token is not None and state.get("token")!=token:
+                return {} if state.get("failures") else cached
+            state.pop("token",None)
+            state.pop("lease_until",None)
+            if value is None:
+                n=state.get("failures",0)+1
+                delay=(15,30,60,120)[min(3,n-1)]
+                state.update(failures=n,retry_at=now+delay+random.uniform(0,delay*.1))
+                write("quota_error","额度读取失败")
+            else:
+                state.update(failures=0,retry_at=0)
+                write("quota_cache_json",value)
+                write("quota_error",None)
+            write("quota_refresh",state)
+            return value or {}
+
     def quota(self,force=False):
         cached=self.store.get("quota_cache_json",{})
-        if not force and time.time()-cached.get("observed",0)<60:
+        state=self.store.get("quota_refresh",{})
+        if not quota_due(cached,state,time.time(),force):
+            return {} if state.get("failures") else cached
+        token,cached=self._quota_state(claim=True,force=force)
+        if token is None:
             return cached
-        self.start()
-        value=quota_windows(self.rpc("account/rateLimits/read",{}))
-        self.store.set("quota_cache_json",value)
-        return value
+        try:
+            self.start()
+            value=quota_windows(self.rpc("account/rateLimits/read",{}))
+            if not quota_valid(value) or any(w.get("reset") and w["reset"]<=value["observed"]
+                                             for w in (value[k] for k in WINDOWS)):
+                raise ValueError("Incomplete or expired quota")
+        except Exception:
+            return self._quota_state(token=token)
+        return self._quota_state(token=token,value=value)
     def run(self,jid,args,tid=None):
         job=self.store.job(jid)
         access={"full":"danger-full-access"}.get(job["access"],job["access"])
