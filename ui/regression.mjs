@@ -112,6 +112,11 @@ try {
         return icon.left >= 0 && icon.right < card.left && (!a.nextElementSibling ||
           Math.abs(card.x + parseFloat(spine.left) - icon.x - icon.width / 2) < 1);
       })));
+      assert(await ui.evaluate(() => [...document.querySelectorAll(".cardhead")].every(head => {
+        const [day, time] = head.querySelectorAll(".when span");
+        return day.getBoundingClientRect().top === time.getBoundingClientRect().top &&
+          head.scrollWidth <= head.clientWidth + 1;
+      })), "timestamp wrapped or header overflowed at " + width);
       const labels = ui.locator(".tick-labels");
       const box = await labels.boundingBox();
       const x = i => box.x + box.width * (i + 0.5) / 6;
@@ -200,7 +205,13 @@ try {
       f.add("b", "delta", "\n\n<img src=x onerror=alert(1)>"),
     );
     await wait();
-    assert((await ui.evaluate(() => getSelection().toString())).length > 3);
+    await ui.hover("#deck", { position: { x: 16, y: 14 } });
+    assert(await ui.evaluate(() => {
+      const reply = document.querySelector(".live");
+      return getSelection().toString().length > 3 && getComputedStyle(reply).transform === "none" &&
+        getComputedStyle(reply.querySelector(".md")).transform === "none" &&
+        document.documentElement.scrollWidth <= innerWidth;
+    }), "motion must not transform, overflow or clear selected text");
     await ui.evaluate(() => getSelection().removeAllRanges());
     await wait();
     assert.equal(await ui.locator(".feed img").count(), 0);

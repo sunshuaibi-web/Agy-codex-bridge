@@ -1,3 +1,4 @@
+import { mountMotion } from "./motion.js";
 import {
   ic, modelMark, effortMark,
   logo,
@@ -80,6 +81,7 @@ export function mount(
     b.setAttribute("aria-label", label);
   }
   // Both controls edit the same next-turn draft. Only applyConfig persists it.
+  const motion = mountMotion(root);
   const slider = $("effortSlider");
   const scale = slider.closest(".ruler");
   const tickLabels = scale.querySelector(".tick-labels");
@@ -118,7 +120,10 @@ export function mount(
     if (slider.disabled && drag !== null) endDrag();
   }
 
+  // Captured input updates the draft. Only pointerup commits a drag;
+  // a later click or input with the same value cannot confirm it again.
   function flashRuler() {
+    if ($("effort").value === "ultra") motion.sparks(ticks.at(-1));
     if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
     reflection?.cancel();
     reflection = scale.querySelector(".cursor").animate(
@@ -132,7 +137,10 @@ export function mount(
     if (trigger.value !== levels[index]) {
       options(trigger, trigger.items, levels[index]);
       trigger.onchange();
-      if (drag === null) flashRuler();
+      if (drag === null) {
+        motion.settle();
+        flashRuler();
+      }
     }
   }
 
@@ -153,6 +161,7 @@ export function mount(
     moveFrame = null;
     const pointer = drag;
     drag = null;
+    motion.settle();
     if (pointer !== null && scale.hasPointerCapture(pointer)) scale.releasePointerCapture(pointer);
     scale.classList.remove("moving");
     scale.style.removeProperty("--float");
@@ -163,6 +172,7 @@ export function mount(
     event.preventDefault();
     slider.focus({ preventScroll: true });
     initialLevel = slider.value;
+    motion.press();
     drag = event.pointerId;
     scale.setPointerCapture(drag);
     scale.classList.add("moving");
@@ -170,6 +180,7 @@ export function mount(
   };
   scale.onpointermove = (event) => {
     if (event.pointerId !== drag) return;
+    motion.drag(event);
     pendingMove = event;
     moveFrame ??= requestAnimationFrame(() => {
       moveFrame = null;
@@ -728,6 +739,7 @@ export function mount(
           effective_effort: result.effort,
           pinned: !auto,
         });
+      if (!auto) motion.sparks($("applyConfig"));
       notify(
         english
           ? "Saved for next turn. No request sent."
@@ -880,6 +892,7 @@ export function mount(
 
   function resetTopicView() {
     close();
+    root.querySelectorAll(".status, article.live").forEach(motion.forget);
     bubbles.clear();
     jobPhases.clear();
     limitFailedJobs.clear();
@@ -1132,7 +1145,11 @@ export function mount(
       card.full.textContent = label;
       card.full.title = label;
     }
-    card.node.classList.toggle("live", live);
+    if (live !== card.node.classList.contains("live")) {
+      if (live) motion.watch(card.node);
+      else motion.forget(card.node);
+      card.node.classList.toggle("live", live);
+    }
     if (!live) card.node.classList.remove("hot");
     card.node.classList.toggle("open", open);
     card.toggle.setAttribute("aria-expanded", String(open));
@@ -1471,6 +1488,7 @@ export function mount(
             );
         bar.dataset.key = key;
         $("active").append(bar);
+        if (live) motion.watch(bar);
       }
       if (live) {
         const hot =
@@ -1493,7 +1511,10 @@ export function mount(
             c.node.classList.toggle("hot", !!hot && c.kind === "delta");
       }
     }
-    pending.forEach((x) => x.remove());
+    pending.forEach((x) => {
+      motion.forget(x);
+      x.remove();
+    });
 
     for (const k of ["auto_detect_5h", "ac_prevent_sleep", "warmup_enabled"]) {
       $(k).checked = Boolean(data.settings[k]);

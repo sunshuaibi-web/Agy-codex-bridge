@@ -49,6 +49,11 @@ function reset(){
  frame.dataset.ready=""
  frame.onload=()=>{
   const d=frame.contentDocument
+  // :focus-within does not always propagate across the srcdoc boundary.
+  const syncFocus=()=>frame.parentElement.classList.toggle("frame-focus",d.hasFocus())
+  frame.contentWindow.addEventListener("focus",syncFocus)
+  frame.contentWindow.addEventListener("blur",syncFocus)
+  syncFocus()
   paint()
   const fit=()=>{
    if(!d.querySelector(".cardhead"))return
@@ -90,7 +95,7 @@ function svg(view,txt){art.innerHTML='<svg aria-hidden="true" viewBox="'+view+'"
  const steps=[['00:00','Request dispatched','05:00'],['02:00','Background handoff','03:00'],['03:32','Activity resets idle','05:00'],['08:32','Idle stop · partial text kept','00:00']]
  const points=[...document.querySelectorAll('.moments button')]
  function step(i){
- current=i; const v=steps[i]
+ current=i; $(".clock").classList.toggle("after120", i===1); const v=steps[i]
  $('.read strong').textContent=v[0];$('.read span').textContent=tr(v[1]);$('#remaining').textContent=tr('Idle budget')+'　 '+v[2]
  $('#hand').style.transform='rotate('+i*120+'deg)';$('#run').style.strokeDasharray=i*100/3+' 100'
  points.forEach((b,k)=>{b.classList.toggle('on',i===k);b.setAttribute('aria-pressed',i===k)})
@@ -135,3 +140,87 @@ function language(){
 $("#lang").onclick=()=>{zh=!zh;language()}
 zh=params.get("lang")==="zh"
 language()
+
+function ambientDust() {
+  const watch = $(".clock"),
+    reduce = matchMedia("(prefers-reduced-motion: reduce)");
+  const areas = [".spread", ".stage"].map((s, k) => {
+    const area = $(s),
+      c = document.createElement("canvas");
+    c.className = "dustfield";
+    c.ariaHidden = "true";
+    area.append(c);
+    const ctx = c.getContext("2d");
+    if (!ctx) return { area, visible: false, paint() {} };
+    let z = 91 + 421 * k;
+    const rnd = () => (z = (z * 16807) % 2147483647) / 2147483647;
+    const field = Array.from({ length: k ? 109 : 142 }, (_, i) => [
+      rnd(),
+      rnd(),
+      rnd() * 1.05 + 0.4,
+      rnd() * 6,
+      i % 5 === 0,
+    ]);
+    function size() {
+      const w = c.clientWidth,
+        h = c.clientHeight,
+        scale = Math.min(devicePixelRatio, 1.35);
+      c.width = Math.round(w * scale);
+      c.height = Math.round(h * scale);
+      ctx.setTransform(scale, 0, 0, scale, 0, 0);
+    }
+    new ResizeObserver(size).observe(area);
+    size();
+    return {
+      area,
+      visible: false,
+      paint(t) {
+        const w = c.clientWidth,
+          h = c.clientHeight,
+          night = document.body.classList.contains("night");
+        ctx.clearRect(0, 0, w, h);
+        for (const [u, v, r, a, warm] of field) {
+          const x = w * u + Math.sin(a + t * 0.00031) * 6,
+            y = h * v + Math.cos(a + t * 0.00029) * 9;
+          ctx.fillStyle = warm ? (night ? "#ffd1a3" : "#c1672c") : night ? "#d7c7ff" : "#6033bc";
+          ctx.globalAlpha = (night ? 0.62 : 0.46) + Math.sin(t * 0.0011 + a) * 0.29;
+          ctx.beginPath();
+          ctx.arc(x, y, r, 0, Math.PI * 2);
+          ctx.fill();
+          if (r > 1.28) {
+            ctx.globalAlpha *= 0.5;
+            ctx.fillRect(x - 4, y - 0.4, 8, 0.8);
+            ctx.fillRect(x - 0.4, y - 4, 0.8, 8);
+          }
+        }
+      },
+    };
+  });
+  let id = 0,
+    last = 0;
+  function draw(t) {
+    if (t - last > 48) {
+      for (const a of areas) if (a.visible) a.paint(t);
+      last = t;
+    }
+    id = requestAnimationFrame(draw);
+  }
+  function refresh() {
+    cancelAnimationFrame(id);
+    id = 0;
+    const pause = document.hidden || reduce.matches;
+    document.body.classList.toggle("inactive", pause);
+    watch.classList.toggle("out", !areas[1].visible);
+
+    if (!pause && areas.some((a) => a.visible)) id = requestAnimationFrame(draw);
+  }
+  const io = new IntersectionObserver((entries) => {
+    for (const e of entries) areas.find((a) => a.area === e.target).visible = e.isIntersecting;
+    refresh();
+  });
+  areas.forEach((a) => io.observe(a.area));
+  document.addEventListener("visibilitychange", refresh);
+  reduce.addEventListener("change", refresh);
+  refresh();
+}
+ambientDust();

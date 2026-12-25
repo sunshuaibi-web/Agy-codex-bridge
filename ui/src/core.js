@@ -246,15 +246,10 @@ export function copyBtn(source, label = "复制") {
 }
 export const levels = ["low", "medium", "high", "xhigh", "max", "ultra"];
 export function wave() {
-  return span(
-    "wave",
-    ...[5, 10, 17, 8, 14, 7, 4].map((v, i) => {
-      let bar = el("i", "");
-      bar.style.cssText =
-        "height:" + v + "px;animation-delay:-" + i * 137 + "ms";
-      return bar;
-    }),
-  );
+  const orb = span("wave");
+  orb.setAttribute("aria-hidden", "true");
+  for (let i = 0; i < 4; i++) orb.append(span("fxDust"));
+  return orb;
 }
 
 // Compact, optically centred marks for the two existing selectors.
