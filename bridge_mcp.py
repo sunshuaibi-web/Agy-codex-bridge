@@ -16,7 +16,7 @@ import agy_client
 import wakeup_daemon as wake
 from bridge_env import (DEFAULT_AGY_MODEL, CONFIG, HIDDEN, build_env, find_agy_exe, find_codex_exe,
                         resolve_cwd, resolve_topic, now_iso, norm_cwd, topic_key_norm, log_err)
-from codex_client import quota_due, Client, UnknownDelivery, resolve_config, EFFORTS, STANDARD_EFFORTS, Watchdog
+from codex_client import quota_due, Client, UnknownDelivery, resolve_config, EFFORTS, STANDARD_EFFORTS, Watchdog, time_limits
 from store import ROOT, Store, DEFAULTS, DIRECTIONS, packed, pid_dead
 
 def run_codex_review(args: dict[str, Any]) -> tuple[str, bool]:
@@ -352,7 +352,7 @@ AGY_TOOLS.extend([
 for request in (CODEX_TOOLS[0],CODEX_TOOLS[1],AGY_TOOLS[0]):
     request["inputSchema"]["properties"].update(
         idle_timeout_sec=dict(type="integer",minimum=60,maximum=1800,default=300,
-                              description="连续无活跃事件的等待秒数，每次进展重新计时"),
+                              description="连续无活跃事件的等待秒数，每次进展重新计时（未显式传入时：low/medium 默认 300s，high/xhigh 默认 600s，max/ultra/persistent/goal 默认 900s）"),
         max_wall_sec=dict(type="integer",minimum=120,maximum=7200,
                           description="单次执行安全上限，默认 3600 秒"),
         timeout_sec=dict(type="integer",description="旧参数，仅在未指定 max_wall_sec 时作为上限，至少 600 秒"))
@@ -475,7 +475,14 @@ class Bridge:
             else:
                 status="failed"
             partial=self.store.partial(jid)
-            msg=f"{reason} · {exc}"
+            detail=str(exc).strip()
+            if reason=="idle_timeout" and detail in ("","idle_timeout"):
+                idle_s,_=time_limits(args)
+                msg=f"idle_timeout · 连续 {idle_s} 秒无新进展，已中止本轮（深度思考或长文生成耗时较长时可在原线程续跑或调大 idle_timeout_sec）"
+            elif detail and detail!=reason:
+                msg=f"{reason} · {detail}"
+            else:
+                msg=reason
             self.store.event(jid,"error",msg)
             if partial:
                 msg+="\n\n已保留的部分回复：\n"+partial

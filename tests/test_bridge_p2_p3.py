@@ -356,6 +356,13 @@ class TestBridgeP2P3(unittest.TestCase):
         self.assertIn("Proceeding with Deep", job["result"])
 
     def test_p2_watchdog_pauses_idle_and_honors_cancel(self):
+        self.assertEqual(codex_client.time_limits({}), (300, 3600))
+        self.assertEqual(codex_client.time_limits({"effort": "high"}), (600, 3600))
+        self.assertEqual(codex_client.time_limits({"effort": "xhigh"}), (600, 3600))
+        self.assertEqual(codex_client.time_limits({"effort": "max"}), (900, 3600))
+        self.assertEqual(codex_client.time_limits({"effort": "persistent"}), (900, 3600))
+        self.assertEqual(codex_client.time_limits({"effort": "low", "goal": "Finish"}), (900, 3600))
+        self.assertEqual(codex_client.time_limits({"effort": "high", "idle_timeout_sec": 420}), (420, 3600))
         wd = codex_client.Watchdog(None, "j1", {"idle_timeout_sec": 60, "max_wall_sec": 600})
         wd.last_activity = time.monotonic() - 120
         wd.set_waiting(True)

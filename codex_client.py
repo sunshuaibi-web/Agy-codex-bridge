@@ -48,8 +48,19 @@ def cli_events(lines):
         if isinstance(msg,dict):
             yield msg
 
+def default_idle_timeout(args):
+    if (args.get("goal") or "").strip():
+        return 900
+    effort=str(args.get("effort") or "").strip().lower()
+    if effort in ("max","ultra","persistent"):
+        return 900
+    if effort in ("high","xhigh"):
+        return 600
+    return 300
+
 def time_limits(args):
-    idle=int(args.get("idle_timeout_sec",300))
+    raw_idle=args.get("idle_timeout_sec")
+    idle=default_idle_timeout(args) if raw_idle is None else int(raw_idle)
     wall=args.get("max_wall_sec")
     if wall is None:
         wall=max(600,int(args["timeout_sec"])) if "timeout_sec" in args else 3600
