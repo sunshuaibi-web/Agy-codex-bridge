@@ -86,6 +86,16 @@ class Watchdog:
             self.event_ts=time.time()
         self.paused_idle=bool(waiting)
 
+    def clear_idle(self):
+        if self.reason=="idle_timeout":
+            self.reason=None
+            self.last_activity=time.monotonic()
+            self.event_ts=time.time()
+            self.last_write=self.last_activity
+            if self.store is not None:
+                self.store.execute("UPDATE jobs SET abort_reason=NULL,last_event_ts=? WHERE id=? AND abort_reason='idle_timeout'",
+                                   (self.event_ts,self.jid))
+
     def activity(self):
         self.last_activity=time.monotonic()
         self.event_ts=time.time()
@@ -649,6 +659,16 @@ class Client:
         self.store.record_input_reply(jid,author,display,watchdog.event_ts)
         return dict(ok=True,input_id=input_id,job_id=jid,thread_id=rec["thread_id"],kind=kind,resumed=not remaining)
 
+    def _probe_thread_status(self,thread_id):
+        try:
+            res=self.rpc("thread/read",{"threadId":thread_id,"includeTurns":False},timeout=10)
+            status=(res.get("thread") or {}).get("status")
+            if isinstance(status,dict):
+                return status.get("type")
+        except Exception:
+            return None
+        return None
+
     def manage_goal(self,thread_id,action,objective=None,token_budget=None):
         if action not in ("status","pause","resume","clear"):
             raise ValueError("action 仅支持 status / pause / resume / clear")
@@ -808,6 +828,14 @@ class Client:
                     cancelled=self.store.job(jid)["status"]=="stopping"
                     next_cancel_check=now+.25
                 if interrupt_deadline is None and watchdog.check(cancelled):
+                    if watchdog.reason=="idle_timeout":
+                        state=self._probe_thread_status(tid)
+                        if state=="active":
+                            watchdog.clear_idle()
+                            self.store.event(jid,"status","深度思考中（服务在线）")
+                            continue
+                        if state=="idle":
+                            raise UnknownDelivery("线程已回到空闲但未收到终态回执，请核对原线程产出")
                     interrupt_deadline=time.monotonic()+15
                     if is_goal:
                         try:

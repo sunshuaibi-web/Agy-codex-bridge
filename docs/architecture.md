@@ -33,7 +33,7 @@ If app-server startup fails, Plan, persistent, and Goal requests fail without fa
 
 ## Time and accounting
 
-After 120 seconds poll `get_codex_task_status` or `get_antigravity_task_status` with the returned job ID and cursor. Use the corresponding cancel tool to stop work. Idle defaults to 300 seconds (60–1800), wall time to 3600 (120–7200). Legacy `timeout_sec` sets a wall limit of at least 600 seconds when the new limit is absent. Progress must be observable. A disconnected client may leave delivery uncertain.
+After 120 seconds poll `get_codex_task_status` or `get_antigravity_task_status` with the returned job ID and cursor. Use the corresponding cancel tool to stop work. Idle check intervals default to 300s (`low`/`medium`), 600s (`high`/`xhigh`), or 900s (`max`/`ultra`/`persistent`/`goal`), with wall time defaulting to 3600s (120–7200). Before interrupting a quiet Codex app-server turn on idle, the bridge performs a zero-token `thread/read` liveness probe: if `thread.status.type` is still `active`, ongoing deep reasoning is never interrupted and the quiet window resets; only unresponsive or non-active threads abort or transition to `needs_check`. Legacy `timeout_sec` sets a wall limit of at least 600 seconds when the new limit is absent. Progress must be observable. A disconnected client may leave delivery uncertain.
 
 Jobs record duration, activity, selection, access and available usage. Codex totals use differences of thread counters, starting with the latest step when no prior snapshot is available. Step-only reports are accumulated. Missing data can leave partial counts. These figures are diagnostic, not invoices. Verify `needs_check` in the native client before retrying.
 

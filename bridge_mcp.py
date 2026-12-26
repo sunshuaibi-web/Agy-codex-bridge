@@ -478,7 +478,7 @@ class Bridge:
             detail=str(exc).strip()
             if reason=="idle_timeout" and detail in ("","idle_timeout"):
                 idle_s,_=time_limits(args)
-                msg=f"idle_timeout · 连续 {idle_s} 秒无新进展，已中止本轮（深度思考或长文生成耗时较长时可在原线程续跑或调大 idle_timeout_sec）"
+                msg=f"idle_timeout · 连续 {idle_s} 秒无进展且探活未检测到活动线程，已中止本轮（可在原线程核对产出后续跑）"
             elif detail and detail!=reason:
                 msg=f"{reason} · {detail}"
             else:

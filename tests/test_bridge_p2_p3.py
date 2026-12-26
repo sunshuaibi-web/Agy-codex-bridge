@@ -593,6 +593,97 @@ class TestBridgeP2P3(unittest.TestCase):
         self.assertTrue(r3["cleared"])
         self.assertEqual([c[0] for c in calls], ["thread/goal/get", "thread/goal/set", "thread/goal/clear"])
 
+    def test_liveness_probe_protects_active_thinking_and_catches_silent_idle(self):
+        # Case 1: thread/read returns active -> must NOT interrupt ongoing deep thinking
+        interrupts = []
+        probes = []
+
+        def handler_active(srv, msg):
+            if "method" not in msg:
+                return
+            m = msg["method"]
+            if m == "thread/start":
+                srv.push({"id": msg["id"], "result": {"thread": {"id": "thr-live"}, "model": "gpt-6.3-astra", "modelProvider": "openai"}})
+            elif m == "turn/start":
+                srv.push({"id": msg["id"], "result": {"turn": {"id": "turn-live"}}})
+            elif m == "thread/read":
+                probes.append(msg["params"])
+                srv.push({"id": msg["id"], "result": {"thread": {"id": "thr-live", "status": {"type": "active", "activeFlags": []}}}})
+                # Now deliver final result after probe proved liveness
+                srv.push({"method": "item/completed", "params": {"threadId": "thr-live", "turnId": "turn-live", "item": {"id": "m1", "type": "agentMessage", "text": "Deep thought finished", "phase": "final_answer"}}})
+                srv.push({"method": "turn/completed", "params": {"threadId": "thr-live", "turn": {"id": "turn-live", "status": "completed"}}})
+            elif m == "turn/interrupt":
+                interrupts.append(msg["params"])
+                srv.push({"id": msg["id"], "result": {}})
+            elif m == "thread/unsubscribe":
+                srv.push({"id": msg["id"], "result": {}})
+
+        srv = FakeAppServer(handler_active)
+        attach_fake_client(self.bridge, srv)
+        orig_check = codex_client.Watchdog.check
+        triggered = {"once": False}
+
+        def force_idle_once(watch, cancelled):
+            if not triggered["once"] and watch.jid:
+                triggered["once"] = True
+                watch.last_activity -= 999
+            return orig_check(watch, cancelled)
+
+        with mock.patch.object(codex_client.Watchdog, "check", force_idle_once):
+            jid = self.bridge.submit({"prompt": "Think deeply", "topic": "probe-active", "cwd": str(self.work), "effort": "high"})
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                job = self.store.job(jid)
+                if job["status"] == "completed":
+                    break
+                time.sleep(0.05)
+        self.assertEqual(job["status"], "completed")
+        self.assertIsNone(job["abort_reason"])
+        self.assertEqual(interrupts, [])
+        self.assertEqual(len(probes), 1)
+        self.assertIn("Deep thought finished", job["result"])
+
+        # Case 2: thread/read returns idle -> no turn/interrupt, transitions cleanly to needs_check
+        interrupts2 = []
+
+        def handler_idle(srv, msg):
+            if "method" not in msg:
+                return
+            m = msg["method"]
+            if m == "thread/start":
+                srv.push({"id": msg["id"], "result": {"thread": {"id": "thr-idle"}, "model": "gpt-6.3-astra", "modelProvider": "openai"}})
+            elif m == "turn/start":
+                srv.push({"id": msg["id"], "result": {"turn": {"id": "turn-idle"}}})
+            elif m == "thread/read":
+                srv.push({"id": msg["id"], "result": {"thread": {"id": "thr-idle", "status": {"type": "idle"}}}})
+            elif m == "turn/interrupt":
+                interrupts2.append(msg["params"])
+                srv.push({"id": msg["id"], "result": {}})
+            elif m == "thread/unsubscribe":
+                srv.push({"id": msg["id"], "result": {}})
+
+        srv.close()
+        srv2 = FakeAppServer(handler_idle)
+        attach_fake_client(self.bridge, srv2)
+        triggered2 = {"once": False}
+
+        def force_idle_once2(watch, cancelled):
+            if not triggered2["once"] and watch.jid:
+                triggered2["once"] = True
+                watch.last_activity -= 999
+            return orig_check(watch, cancelled)
+
+        with mock.patch.object(codex_client.Watchdog, "check", force_idle_once2):
+            jid2 = self.bridge.submit({"prompt": "Dropped turn", "topic": "probe-idle", "cwd": str(self.work)})
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                job2 = self.store.job(jid2)
+                if job2["status"] == "needs_check":
+                    break
+                time.sleep(0.05)
+        self.assertEqual(job2["status"], "needs_check")
+        self.assertEqual(interrupts2, [])
+
 
 if __name__ == "__main__":
     unittest.main()
