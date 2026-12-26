@@ -13,7 +13,28 @@ from pathlib import Path
 from bridge_env import CONFIG, HIDDEN, build_env, find_codex_exe
 from store import PROMPTS
 
-EFFORTS=("low","medium","high","xhigh","max","ultra")
+STANDARD_EFFORTS=("low","medium","high","xhigh","max","ultra")
+EFFORTS=STANDARD_EFFORTS+("persistent",)
+GOAL_TERMINAL={"complete","paused","blocked","usageLimited","budgetLimited"}
+CONSULT_TOOL={
+    "type":"function",
+    "name":"consult_antigravity",
+    "description":(
+        "Consult the host Antigravity agent mid-turn to ask a technical question, verify tradeoffs, "
+        "or request user clarification without interrupting the current mode or goal."
+    ),
+    "inputSchema":{
+        "type":"object",
+        "properties":{
+            "question":{"type":"string","description":"Specific question or decision point"},
+            "context_summary":{"type":"string","description":"Brief summary of progress so far"},
+            "options":{"type":"array","items":{"type":"string"},"description":"Optional candidate choices"},
+            "recommendation":{"type":"string","description":"Your preferred option or hypothesis"},
+            "needs_user_decision":{"type":"boolean","description":"True if human user sign-off is required"},
+        },
+        "required":["question"],
+    },
+}
 
 class UnknownDelivery(RuntimeError):
     pass
@@ -45,6 +66,14 @@ class Watchdog:
         self.last_write=self.start
         self.event_ts=time.time()
         self.reason=None
+        self.paused_idle=False
+
+    def set_waiting(self,waiting):
+        now=time.monotonic()
+        if not waiting and self.paused_idle:
+            self.last_activity=now
+            self.event_ts=time.time()
+        self.paused_idle=bool(waiting)
 
     def activity(self):
         self.last_activity=time.monotonic()
@@ -64,7 +93,7 @@ class Watchdog:
             self.reason="user_cancel"
         elif now-self.start>=self.wall:
             self.reason="max_wall_timeout"
-        elif now-self.last_activity>=self.idle:
+        elif not self.paused_idle and now-self.last_activity>=self.idle:
             self.reason="idle_timeout"
         if self.reason and self.store is not None:
             self.store.execute("UPDATE jobs SET abort_reason=? WHERE id=?",(self.reason,self.jid))
@@ -201,6 +230,8 @@ def resolve_config(catalog,prefs,args,history,validate=True):
         if not model:
             raise ValueError("模型目录未就绪或模型不可用")
         effort=selected["effort"]
+        if args.get("effort")=="persistent" and effort!="persistent":
+            raise ValueError("会话偏好覆盖了 persistent，请在面板切换或显式传 override_scope=turn")
         if effort not in EFFORTS or effort not in model["supportedReasoningEfforts"]:
             raise ValueError(f"{model['id']} 不支持思考强度 {effort}")
     return dict(**selected,source=sources,override_scope=args.get("override_scope"))
@@ -212,6 +243,7 @@ class TextStream:
         self.pending={}
         self.last=0
         self.finals=[]
+        self.plans=set()
     def flush(self):
         for item,part in self.pending.items():
             self.emit("delta",part,item)
@@ -230,7 +262,11 @@ class TextStream:
             self.finals.append(item)
     def answer(self):
         self.flush()
-        return "\n\n".join(self.text[k] for k in self.finals or self.text)
+        # A separate final_answer must not hide a plan (even a delta-only plan).
+        keys=self.finals or self.text
+        if self.plans:
+            keys=[k for k in self.text if k in self.plans or k in self.finals]
+        return "\n\n".join(self.text[k] for k in keys if self.text[k])
 
 class Client:
     def __init__(self,store):
@@ -240,6 +276,10 @@ class Client:
         self.ids=itertools.count(1)
         self.pending={}
         self.channels={}
+        self.active_turns={}
+        self.pending_rpc={}
+        self.active_goals={}
+        self.epoch=0
         self.proc=None
         self.exe=None
         self.started_at=0.0
@@ -273,10 +313,14 @@ class Client:
                 stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,env=build_env(),creationflags=HIDDEN)
             self.exe=exe
             self.started_at=time.time()
-            self.reader=threading.Thread(target=self._read,args=(self.proc,),daemon=True)
+            with self.lock:
+                self.epoch+=1
+                epoch=self.epoch
+            self.reader=threading.Thread(target=self._read,args=(self.proc,epoch),daemon=True)
             self.reader.start()
             try:
-                self.rpc("initialize",{"clientInfo":{"name":"agy_bridge","version":"2.1.0"}})
+                self.rpc("initialize",{"clientInfo":{"name":"agy_bridge","version":"2.1.0"},
+                                   "capabilities":{"experimentalApi":True}})
                 self.send({"method":"initialized"})
                 account=self.rpc("account/read",{"refreshToken":False}).get("account") or {}
                 if account.get("type")!="chatgpt":
@@ -300,7 +344,7 @@ class Client:
         finally:
             with self.lock:
                 self.pending.pop(rid,None)
-    def _read(self,proc):
+    def _read(self,proc,epoch=0):
         try:
             for line in proc.stdout:
                 msg=json.loads(line)
@@ -313,19 +357,32 @@ class Client:
                             else:
                                 f.set_result(msg.get("result",{}))
                         continue
+                    params=msg.get("params",{})
                     if "id" in msg:
+                        method=msg["method"]
+                        chan=self.channels.get(params.get("threadId"))
+                        if chan and method in ("item/tool/requestUserInput","item/tool/call"):
+                            chan.put(("_server_request",dict(id=msg["id"],method=method,params=params,epoch=epoch)))
+                            continue
                         self.send({"id":msg["id"],"error":{"code":-32601,"message":"Unattended request declined"}})
                         continue
-                    params=msg.get("params",{})
-                    chan=self.channels.get(params.get("threadId"))
-                    if chan:
-                        chan.put((msg["method"],params))
+                    tid=params.get("threadId")
+                    if tid:
+                        chan=self.channels.get(tid)
+                        if chan:
+                            chan.put((msg["method"],params))
+                    elif msg["method"]=="serverRequest/resolved":
+                        for chan in self.channels.values():
+                            chan.put((msg["method"],params))
                 if msg["method"]=="account/rateLimits/updated":
                     update=quota_windows(params)
                     if quota_valid(update) and all(not update[k].get("reset") or update[k]["reset"]>update["observed"] for k in WINDOWS):
                         self._quota_state(value=update)
         finally:
             with self.lock:
+                for iid,info in list(self.pending_rpc.items()):
+                    if info["epoch"]==epoch:
+                        self.pending_rpc.pop(iid,None)
                 for f in self.pending.values():
                     if not f.done():
                         f.set_exception(ConnectionError("app-server disconnected"))
@@ -471,14 +528,168 @@ class Client:
         except Exception:
             return self._quota_state(token=token)
         return self._quota_state(token=token,value=value)
+    def steer(self,thread_id,turn_id,text):
+        if not isinstance(text,str) or not text.strip():
+            raise ValueError("message 不能为空")
+        with self.lock:
+            active=self.active_turns.get(thread_id)
+        if not active or active[0]!=turn_id or active[1].reason:
+            raise ValueError("当前连接没有该活动回合，请核对 job_id 或原桥接进程")
+        watchdog=active[1]
+        # The reader needs self.lock to resolve this RPC. Never wait under it.
+        try:
+            result=self.rpc("turn/steer",dict(threadId=thread_id,expectedTurnId=turn_id,
+                                             input=[dict(type="text",text=text)]))
+        except (TimeoutError,ConnectionError) as exc:
+            raise UnknownDelivery("插话回执不明，请核对任务进展，勿重复投递") from exc
+        if result.get("turnId")!=turn_id:
+            raise UnknownDelivery("插话回执 turnId 不匹配，请核对任务进展")
+        watchdog.activity()
+        self.store.record_steer(watchdog.jid,text,watchdog.event_ts)
+        return dict(ok=True,job_id=watchdog.jid,thread_id=thread_id,turn_id=turn_id)
+
+    def reply_input(self,input_id,answer=None,answers_map=None,author="Antigravity"):
+        import os
+        rec=self.store.get_pending_input(input_id)
+        if not rec:
+            raise ValueError("未知 input_id")
+        if rec["status"]!="pending":
+            raise ValueError(f"该待答请求已处理（{rec['status']}）")
+        if rec["owner"]!=os.getpid():
+            raise ValueError("请通过发起该任务的原桥接进程回复")
+        with self.lock:
+            live=self.pending_rpc.get(input_id)
+            cur_epoch=self.epoch
+            alive=bool(self.proc and self.proc.poll() is None)
+        if not live or not alive or live["epoch"]!=cur_epoch:
+            self.store.finish_pending_input(input_id,"expired")
+            raise ValueError("原连接已失效或请求已结束，请核对任务状态")
+        kind=rec["kind"]
+        payload=rec["payload"] or {}
+        if kind=="request_user_input":
+            questions=payload.get("questions") or []
+            answers={}
+            if isinstance(answers_map,dict) and answers_map:
+                for qid,val in answers_map.items():
+                    if isinstance(val,dict) and isinstance(val.get("answers"),list):
+                        answers[str(qid)]={"answers":[str(x) for x in val["answers"]]}
+                    elif isinstance(val,list):
+                        answers[str(qid)]={"answers":[str(x) for x in val]}
+                    else:
+                        answers[str(qid)]={"answers":[str(val)]}
+            else:
+                text=str(answer or "").strip()
+                if not text:
+                    raise ValueError("answer 或 answers_map 不能为空")
+                if questions:
+                    for q in questions:
+                        answers[str(q["id"])]={"answers":[text]}
+                else:
+                    answers["answer"]={"answers":[text]}
+            display="; ".join(f"{k}: {', '.join(v['answers'])}" for k,v in answers.items())
+            if not self.store.finish_pending_input(input_id,"answered",answers):
+                raise ValueError("该待答请求已被其他调用处理")
+            self.send({"id":live["rpc_id"],"result":{"answers":answers}})
+        elif kind=="dynamic_tool":
+            text=str(answer or "").strip()
+            if not text and isinstance(answers_map,dict) and answers_map:
+                text=json.dumps(answers_map,ensure_ascii=False)
+            if not text:
+                raise ValueError("answer 不能为空")
+            display=text
+            if not self.store.finish_pending_input(input_id,"answered",{"text":text}):
+                raise ValueError("该待答请求已被其他调用处理")
+            self.send({"id":live["rpc_id"],"result":{"success":True,"contentItems":[{"type":"inputText","text":text}]}})
+        elif kind=="async_question":
+            text=str(answer or "").strip()
+            if not text and isinstance(answers_map,dict) and answers_map:
+                text="; ".join(f"{k}: {v}" for k,v in answers_map.items())
+            if not text:
+                raise ValueError("answer 不能为空")
+            display=text
+            with self.lock:
+                active=self.active_turns.get(rec["thread_id"])
+            turn_id=active[0] if active else rec.get("turn_id")
+            if not turn_id:
+                raise ValueError("当前回合已结束，无法回填异步问题")
+            if not self.store.finish_pending_input(input_id,"answered",{"text":text}):
+                raise ValueError("该待答请求已被其他调用处理")
+            try:
+                res=self.rpc("turn/steer",dict(threadId=rec["thread_id"],expectedTurnId=turn_id,
+                                               input=[dict(type="text",text=text)]))
+            except (TimeoutError,ConnectionError) as exc:
+                raise UnknownDelivery("异步问题回填回执不明，请核对任务进展") from exc
+            except Exception:
+                self.store.execute("UPDATE pending_inputs SET status='pending',answer=NULL WHERE id=? AND status='answered'",(input_id,))
+                raise
+            if res.get("turnId")!=turn_id:
+                raise UnknownDelivery("异步问题回填 turnId 不匹配，请核对任务进展")
+        else:
+            raise ValueError(f"不支持的待答类型：{kind}")
+        with self.lock:
+            self.pending_rpc.pop(input_id,None)
+        watchdog=live["watchdog"]
+        jid=rec["job_id"]
+        remaining=[x for x in self.store.active_pending_inputs(jid=jid) if x["is_blocking"]]
+        if not remaining:
+            watchdog.set_waiting(False)
+            self.store.execute("UPDATE jobs SET status='running' WHERE id=? AND status='waiting_for_input'",(jid,))
+        watchdog.activity()
+        self.store.record_input_reply(jid,author,display,watchdog.event_ts)
+        return dict(ok=True,input_id=input_id,job_id=jid,thread_id=rec["thread_id"],kind=kind,resumed=not remaining)
+
+    def manage_goal(self,thread_id,action,objective=None,token_budget=None):
+        if action not in ("status","pause","resume","clear"):
+            raise ValueError("action 仅支持 status / pause / resume / clear")
+        self.start()
+        if action=="status":
+            res=self.rpc("thread/goal/get",{"threadId":thread_id})
+            return dict(ok=True,thread_id=thread_id,goal=res.get("goal"))
+        if action=="clear":
+            res=self.rpc("thread/goal/clear",{"threadId":thread_id,"origin":"user"})
+            return dict(ok=True,thread_id=thread_id,cleared=True,result=res)
+        params={"threadId":thread_id,"status":"paused" if action=="pause" else "active","origin":"user"}
+        if objective:
+            params["objective"]=objective
+        if token_budget is not None:
+            params["tokenBudget"]=int(token_budget)
+        res=self.rpc("thread/goal/set",params)
+        return dict(ok=True,thread_id=thread_id,goal=res.get("goal"))
+
+    @staticmethod
+    def _format_input_event(kind,payload):
+        if kind=="dynamic_tool":
+            q=str(payload.get("question") or "").strip()
+            tag="[需用户拍板]" if payload.get("needs_user_decision") else "[咨询 Antigravity]"
+            parts=[f"{tag} {q}"]
+            if payload.get("context_summary"):
+                parts.append(f"背景：{payload['context_summary']}")
+            if payload.get("options"):
+                parts.append("选项："+" / ".join(str(x) for x in payload["options"]))
+            if payload.get("recommendation"):
+                parts.append(f"建议：{payload['recommendation']}")
+            return "\n".join(parts)
+        qs=payload.get("questions") or []
+        lines=[]
+        for q in qs:
+            title=q.get("question") or q.get("title") or q.get("header") or str(q.get("id") or "问题")
+            opts=q.get("options") or []
+            opt_labels=[o.get("label",str(o)) if isinstance(o,dict) else str(o) for o in opts]
+            lines.append(title+("（"+ " / ".join(opt_labels) +"）" if opt_labels else ""))
+        return "\n".join(lines) or str(payload.get("question") or "Codex 请求输入")
+
     def run(self,jid,args,tid=None):
         job=self.store.job(jid)
         access={"full":"danger-full-access"}.get(job["access"],job["access"])
+        goal_text=(args.get("goal") or "").strip()
+        is_goal=bool(goal_text)
         try:
             self.start()
         except PermissionError:
             raise
         except Exception:
+            if args.get("collaboration_mode")=="plan" or args.get("effort")=="persistent" or is_goal:
+                raise RuntimeError("Plan / persistent / goal 需要可用的 Codex app-server，未降级到 CLI")
             result=subprocess.run([find_codex_exe(),*CONFIG,"login","status"],env=build_env(),creationflags=HIDDEN,capture_output=True,timeout=10)
             if result.returncode or b"chatgpt" not in (result.stdout+result.stderr).lower():
                 raise PermissionError("回退通道未确认 ChatGPT 登录")
@@ -492,6 +703,8 @@ class Client:
         else:
             params["sandbox"]=access
             params["approvalPolicy"]="never"
+            if args.get("enable_consult",True):
+                params["dynamicTools"]=[CONSULT_TOOL]
         params["config"]={"model_reasoning_effort":args["effort"]}
         try:
             res=self.rpc("thread/resume" if existing_tid else "thread/start",params)
@@ -516,23 +729,62 @@ class Client:
             if tid in self.channels:
                 raise RuntimeError("原线程正在执行")
             self.channels[tid]=chan
+            run_epoch=self.epoch
         stream=TextStream(lambda k,b,i:self.store.event(jid,k,b,i))
-        watchdog=None
+        watchdog=Watchdog(self.store,jid,args)
+        goal_status=None
+        goal_turns=0
+        turn=None
         try:
             self.store.started(jid,tid,{k:res.get(k) for k in ("model","reasoningEffort")})
             if self.store.job(jid)["status"]=="stopping":
                 raise InterruptedError("已取消")
-            start={"threadId":tid,"input":[{"type":"text","text":args["prompt"]}],
-                   "cwd":job["cwd"],"approvalPolicy":"never","sandboxPolicy":sandbox_policy(access,job["cwd"]),
-                   "effort":args.get("effort") or "medium"}
-            if args.get("model"):
-                start["model"]=args["model"]
-            try:
-                turn=self.rpc("turn/start",start)["turn"]["id"]
-            except Exception as exc:
-                raise UnknownDelivery("turn/start 回执不明") from exc
-            self.store.execute("UPDATE jobs SET turn_id=? WHERE id=?",(turn,jid))
-            watchdog=Watchdog(self.store,jid,args)
+            eff=args.get("effort") or "medium"
+            mdl=args.get("model") or res.get("model")
+            mode=args.get("collaboration_mode","default")
+            if is_goal:
+                # Sync authorized sandbox/approval/model/effort on thread before activating Goal auto-turns.
+                settings_update={"threadId":tid,"cwd":job["cwd"],"approvalPolicy":"never",
+                                 "sandboxPolicy":sandbox_policy(access,job["cwd"]),"effort":eff}
+                if mdl:
+                    settings_update["model"]=mdl
+                if mode=="plan" or existing_tid or "collaboration_mode" in args:
+                    settings_update["collaborationMode"]=dict(mode=mode,settings=dict(
+                        model=mdl,reasoning_effort=eff,developer_instructions=None))
+                try:
+                    self.rpc("thread/settings/update",settings_update)
+                except Exception:
+                    pass
+                gparams={"threadId":tid,"objective":goal_text,"status":"active","origin":"user"}
+                if args.get("goal_budget") is not None:
+                    gparams["tokenBudget"]=int(args["goal_budget"])
+                try:
+                    gres=self.rpc("thread/goal/set",gparams)
+                except Exception as exc:
+                    raise UnknownDelivery(f"thread/goal/set 回执不明：{exc}") from exc
+                goal_obj=gres.get("goal") or {}
+                goal_status=goal_obj.get("status") or "active"
+                self.store.update_meta(jid,goal=goal_text,goal_status=goal_status,goal_turns=0)
+                with self.lock:
+                    self.active_goals[tid]=dict(jid=jid,status=goal_status,watchdog=watchdog)
+                self.store.event(jid,"status","Goal 已激活")
+            else:
+                start={"threadId":tid,"input":[{"type":"text","text":args["prompt"]}],
+                       "cwd":job["cwd"],"approvalPolicy":"never","sandboxPolicy":sandbox_policy(access,job["cwd"]),
+                       "effort":eff}
+                if args.get("model"):
+                    start["model"]=args["model"]
+                if mode=="plan" or existing_tid or "collaboration_mode" in args:
+                    # Reset a resumed Plan thread to default unless this turn asks for Plan.
+                    start["collaborationMode"]=dict(mode=mode,settings=dict(
+                        model=mdl,reasoning_effort=eff,developer_instructions=None))
+                try:
+                    turn=self.rpc("turn/start",start)["turn"]["id"]
+                except Exception as exc:
+                    raise UnknownDelivery("turn/start 回执不明") from exc
+                with self.lock:
+                    self.active_turns[tid]=(turn,watchdog)
+                self.store.execute("UPDATE jobs SET turn_id=? WHERE id=?",(turn,jid))
             baseline=(res["thread"].get("tokenUsage") or {}).get("total") if existing_tid else {}
             usage=TurnUsage(baseline)
             interrupt_deadline=None
@@ -546,11 +798,18 @@ class Client:
                     next_cancel_check=now+.25
                 if interrupt_deadline is None and watchdog.check(cancelled):
                     interrupt_deadline=time.monotonic()+15
-                    try:
-                        self.rpc("turn/interrupt",dict(threadId=tid,turnId=turn))
-                    except (RuntimeError,TimeoutError,ConnectionError):
-                        # A terminal notification may already be queued.
-                        pass
+                    if is_goal:
+                        try:
+                            self.rpc("thread/goal/set",{"threadId":tid,"status":"paused","origin":"user"})
+                        except Exception:
+                            pass
+                    if turn:
+                        try:
+                            self.rpc("turn/interrupt",dict(threadId=tid,turnId=turn))
+                        except (RuntimeError,TimeoutError,ConnectionError):
+                            pass
+                    else:
+                        raise InterruptedError(watchdog.reason or "已中止")
                 if interrupt_deadline is not None and time.monotonic()>interrupt_deadline:
                     raise UnknownDelivery("中止回执待核对")
                 try:
@@ -560,26 +819,143 @@ class Client:
                     continue
                 if method=="disconnect":
                     raise UnknownDelivery("运行中连接中断")
+                if method=="_server_request":
+                    req_id=p["id"]
+                    req_method=p["method"]
+                    req_params=p["params"]
+                    req_epoch=p["epoch"]
+                    watchdog.activity()
+                    if req_method=="item/tool/requestUserInput":
+                        is_blocking=bool(req_params.get("isBlocking",True))
+                        payload=dict(questions=req_params.get("questions") or [],is_blocking=is_blocking)
+                        iid=self.store.add_pending_input(jid,tid,req_params.get("turnId") or turn,"request_user_input",
+                                                         is_blocking,req_id,req_params.get("itemId"),payload)
+                        with self.lock:
+                            self.pending_rpc[iid]=dict(epoch=req_epoch,rpc_id=req_id,thread_id=tid,
+                                                       kind="request_user_input",watchdog=watchdog,jid=jid)
+                        self.store.event(jid,"input_request",self._format_input_event("request_user_input",payload),iid)
+                        if is_blocking:
+                            watchdog.set_waiting(True)
+                            self.store.execute("UPDATE jobs SET status='waiting_for_input' WHERE id=? AND status='running'",(jid,))
+                            self.store.event(jid,"status","等待回复")
+                    elif req_method=="item/tool/call":
+                        tool_name=req_params.get("tool")
+                        if tool_name!="consult_antigravity":
+                            self.send({"id":req_id,"result":{"success":False,"errorMessage":f"Unsupported dynamic tool: {tool_name}"}})
+                            continue
+                        raw_args=req_params.get("arguments")
+                        if isinstance(raw_args,str):
+                            try:
+                                raw_args=json.loads(raw_args)
+                            except ValueError:
+                                raw_args={"question":raw_args}
+                        tool_args=raw_args if isinstance(raw_args,dict) else {"question":str(raw_args or "")}
+                        payload=dict(tool=tool_name,question=str(tool_args.get("question") or ""),
+                                     context_summary=str(tool_args.get("context_summary") or ""),
+                                     options=tool_args.get("options") if isinstance(tool_args.get("options"),list) else [],
+                                     recommendation=str(tool_args.get("recommendation") or ""),
+                                     needs_user_decision=bool(tool_args.get("needs_user_decision",False)))
+                        iid=self.store.add_pending_input(jid,tid,req_params.get("turnId") or turn,"dynamic_tool",
+                                                         True,req_id,req_params.get("callId"),payload)
+                        with self.lock:
+                            self.pending_rpc[iid]=dict(epoch=req_epoch,rpc_id=req_id,thread_id=tid,
+                                                       kind="dynamic_tool",watchdog=watchdog,jid=jid)
+                        self.store.event(jid,"input_request",self._format_input_event("dynamic_tool",payload),iid)
+                        watchdog.set_waiting(True)
+                        self.store.execute("UPDATE jobs SET status='waiting_for_input' WHERE id=? AND status='running'",(jid,))
+                        self.store.event(jid,"status","咨询中·等待回复")
+                    continue
+                if method=="serverRequest/resolved":
+                    rid_resolved=p.get("requestId")
+                    if rid_resolved is None:
+                        rid_resolved=p.get("id")
+                    if rid_resolved is not None:
+                        resolved=self.store.resolve_server_request(p.get("threadId") or tid,rid_resolved)
+                        with self.lock:
+                            for iid,_ in resolved:
+                                self.pending_rpc.pop(iid,None)
+                        if resolved:
+                            remaining=[x for x in self.store.active_pending_inputs(jid=jid) if x["is_blocking"]]
+                            if not remaining:
+                                watchdog.set_waiting(False)
+                                self.store.execute("UPDATE jobs SET status='running' WHERE id=? AND status='waiting_for_input'",(jid,))
+                    continue
+                if method=="thread/goal/updated":
+                    watchdog.activity()
+                    gobj=p.get("goal") or {}
+                    goal_status=gobj.get("status") or goal_status
+                    self.store.update_meta(jid,goal_status=goal_status)
+                    with self.lock:
+                        if tid in self.active_goals:
+                            self.active_goals[tid]["status"]=goal_status
+                    if goal_status in GOAL_TERMINAL and not turn:
+                        if goal_status=="usageLimited" and job["access"] in PROMPTS:
+                            q=self.quota(True)
+                            win=q.get("5h",{})
+                            if self.store.get("auto_detect_5h") and win.get("used",0)>=100 and win.get("reset"):
+                                import os
+                                self.store.reserve(tid,turn or f"goal-{jid[:8]}",job["cwd"],job["access"],win["reset"],os.getpid())
+                        return dict(reply=stream.answer(),session_id=tid,model=args["model"],effort=args["effort"],
+                                    usage=usage.value,files=changes,goal_status=goal_status,goal_turns=goal_turns)
+                    continue
+                if method=="thread/goal/cleared" and is_goal:
+                    goal_status="paused"
+                    self.store.update_meta(jid,goal_status="paused")
+                    if not turn:
+                        return dict(reply=stream.answer(),session_id=tid,model=args["model"],effort=args["effort"],
+                                    usage=usage.value,files=changes,goal_status="paused",goal_turns=goal_turns)
+                    continue
+                if method=="turn/started" and is_goal:
+                    new_turn=(p.get("turn") or {}).get("id")
+                    if new_turn and new_turn!=turn:
+                        turn=new_turn
+                        goal_turns+=1
+                        watchdog.activity()
+                        with self.lock:
+                            self.active_turns[tid]=(turn,watchdog)
+                        self.store.execute("UPDATE jobs SET turn_id=? WHERE id=?",(turn,jid))
+                        self.store.update_meta(jid,goal_turns=goal_turns)
+                        self.store.event(jid,"status",f"Goal 第 {goal_turns} 轮执行中")
+                    continue
                 event_turn=p.get("turnId") or (p.get("turn") or {}).get("id")
-                if event_turn and event_turn!=turn:
+                if not is_goal and event_turn and turn and event_turn!=turn:
+                    continue
+                if is_goal and event_turn and turn and event_turn!=turn:
                     continue
                 if method.startswith(("item/","turn/","thread/tokenUsage/","thread/status/","tool/","reasoning/","command/")):
                     watchdog.activity()
                 item=p.get("item",{})
-                if method=="item/agentMessage/delta":
+                if method in ("item/agentMessage/delta","item/plan/delta"):
+                    if method=="item/plan/delta":
+                        stream.plans.add(p["itemId"])
                     stream.delta(p["itemId"],p["delta"])
                 elif method=="item/started":
-                    self.store.event(jid,"status",{"agentMessage":"撰写中","reasoning":"思考中","fileChange":"修改中"}.get(item.get("type"),"查阅中"))
-                elif method=="item/completed" and item.get("type")=="agentMessage":
+                    self.store.event(jid,"status",{"agentMessage":"撰写中","reasoning":"思考中","fileChange":"修改中",
+                                                   "plan":"规划中","sleep":"等待中"}.get(item.get("type"),"查阅中"))
+                elif method=="item/completed" and item.get("type") in ("plan","agentMessage"):
+                    if item["type"]=="plan":
+                        stream.plans.add(item["id"])
                     stream.complete(item["id"],item.get("text") or stream.text.get(item["id"],""),item.get("phase")=="final_answer")
+                    if item["type"]=="agentMessage" and item.get("delivery")=="async" and item.get("questions"):
+                        qs=item.get("questions") or []
+                        payload=dict(questions=qs,question=item.get("text") or "",delivery="async",is_blocking=True)
+                        iid=self.store.add_pending_input(jid,tid,turn,"async_question",True,None,item.get("id"),payload)
+                        with self.lock:
+                            self.pending_rpc[iid]=dict(epoch=run_epoch,rpc_id=None,thread_id=tid,
+                                                       kind="async_question",watchdog=watchdog,jid=jid)
+                        self.store.event(jid,"input_request",self._format_input_event("async_question",payload),iid)
+                        watchdog.set_waiting(True)
+                        self.store.execute("UPDATE jobs SET status='waiting_for_input' WHERE id=? AND status='running'",(jid,))
+                        self.store.event(jid,"status","等待回复")
                 elif method=="item/completed" and item.get("type")=="fileChange":
                     changes.extend(c.get("path","") for c in item.get("changes",[]))
                 elif method=="thread/tokenUsage/updated":
                     usage.update(p.get("tokenUsage") or {})
                     self.store.execute("UPDATE jobs SET usage=?,usage_source=? WHERE id=?",
                                        (json.dumps(usage.value),usage.source,jid))
-                elif method=="turn/completed" and p["turn"]["id"]==turn:
+                elif method=="turn/completed" and (not turn or p["turn"]["id"]==turn):
                     ended=p["turn"]
+                    self.store.expire_job_inputs(jid,"resolved",kinds=("async_question",))
                     if ended["status"]=="interrupted":
                         raise InterruptedError(watchdog.reason or "已中止")
                     if ended["status"]!="completed":
@@ -588,10 +964,38 @@ class Client:
                             win=q.get("5h",{})
                             if self.store.get("auto_detect_5h") and win.get("used",0)>=100 and win.get("reset"):
                                 import os
-                                self.store.reserve(tid,turn,job["cwd"],job["access"],win["reset"],os.getpid())
+                                self.store.reserve(tid,turn or ended["id"],job["cwd"],job["access"],win["reset"],os.getpid())
                         raise RuntimeError(str(ended.get("error") or ended["status"]))
-                    return dict(reply=stream.answer(),session_id=tid,model=args["model"],effort=args["effort"],usage=usage.value,files=changes)
+                    if not is_goal:
+                        return dict(reply=stream.answer(),session_id=tid,model=args["model"],effort=args["effort"],usage=usage.value,files=changes)
+                    # Goal mode: inspect latest goal state to decide whether server will auto-continue.
+                    try:
+                        gnow=(self.rpc("thread/goal/get",{"threadId":tid}).get("goal") or {})
+                        goal_status=gnow.get("status") or goal_status
+                    except Exception:
+                        pass
+                    self.store.update_meta(jid,goal_status=goal_status)
+                    if not goal_status or goal_status in GOAL_TERMINAL:
+                        if goal_status=="usageLimited" and job["access"] in PROMPTS:
+                            q=self.quota(True)
+                            win=q.get("5h",{})
+                            if self.store.get("auto_detect_5h") and win.get("used",0)>=100 and win.get("reset"):
+                                import os
+                                self.store.reserve(tid,turn or ended["id"],job["cwd"],job["access"],win["reset"],os.getpid())
+                        return dict(reply=stream.answer(),session_id=tid,model=args["model"],effort=args["effort"],
+                                    usage=usage.value,files=changes,goal_status=goal_status,goal_turns=goal_turns)
+                    # Still active: clear current turn id and wait for server's next auto-started turn.
+                    turn=None
+                    with self.lock:
+                        self.active_turns.pop(tid,None)
         finally:
+            self.store.expire_job_inputs(jid,"expired")
+            with self.lock:
+                self.active_turns.pop(tid,None)
+                self.active_goals.pop(tid,None)
+                for iid,info in list(self.pending_rpc.items()):
+                    if info["jid"]==jid:
+                        self.pending_rpc.pop(iid,None)
             try:
                 self.rpc("thread/unsubscribe",{"threadId":tid})
             except Exception:

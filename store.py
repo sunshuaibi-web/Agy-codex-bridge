@@ -33,6 +33,12 @@ CREATE TABLE IF NOT EXISTS wakeups(id INTEGER PRIMARY KEY,thread_id TEXT,interru
 CREATE TABLE IF NOT EXISTS request_tombstones(digest TEXT PRIMARY KEY,expires REAL NOT NULL);
 CREATE INDEX IF NOT EXISTS tombstone_expiry ON request_tombstones(expires);
 CREATE TABLE IF NOT EXISTS pending_replies(token TEXT PRIMARY KEY,job_id TEXT NOT NULL,pid INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS pending_inputs(id TEXT PRIMARY KEY,job_id TEXT NOT NULL,conversation INTEGER NOT NULL,
+ thread_id TEXT NOT NULL,turn_id TEXT,kind TEXT NOT NULL,is_blocking INTEGER NOT NULL,server_request_id TEXT,
+ item_id TEXT,payload TEXT NOT NULL,status TEXT NOT NULL,answer TEXT,owner INTEGER NOT NULL,created REAL NOT NULL,
+ updated REAL NOT NULL);
+CREATE INDEX IF NOT EXISTS pending_inputs_job ON pending_inputs(job_id,status);
+CREATE INDEX IF NOT EXISTS pending_inputs_conv ON pending_inputs(conversation,status);
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT);
 """
 def packed(value):
@@ -142,6 +148,7 @@ class Store:
                     "SELECT request_id FROM jobs WHERE conversation=? AND request_id IS NOT NULL",(cid,))))
             db.execute("""INSERT INTO settings VALUES ('deleted_highwater',?)
                 ON CONFLICT(key) DO UPDATE SET value=max(CAST(value AS INTEGER),excluded.value+0)""",(str(cid),))
+            db.execute("DELETE FROM pending_inputs WHERE conversation=?",(cid,))
             db.execute("DELETE FROM events WHERE conversation=?",(cid,))
             db.execute("DELETE FROM jobs WHERE conversation=?",(cid,))
             db.execute("DELETE FROM conversations WHERE id=?",(cid,))
@@ -212,18 +219,117 @@ class Store:
         meta=json.loads(rows[0]["meta"] or "{}")
         values=dict(meta.get("baseline",meta))
         values.update(json.loads(rows[0]["codex_prefs"] or "{}"))
-        return {k:values[k] for k in ("model","effort") if values.get(k)}
+        cfg={k:values[k] for k in ("model","effort") if values.get(k)}
+        if meta.get("collaboration_mode")=="plan":
+            cfg["collaboration_mode"]="plan"
+        if meta.get("goal"):
+            cfg["goal"]=meta["goal"]
+        if meta.get("goal_budget"):
+            cfg["goal_budget"]=meta["goal_budget"]
+        if meta.get("enable_consult") is False:
+            cfg["enable_consult"]=False
+        return cfg
+    def update_meta(self,jid,**patch):
+        with self.db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row=db.execute("SELECT meta FROM jobs WHERE id=?",(jid,)).fetchone()
+            if not row:
+                return {}
+            meta=json.loads(row["meta"] or "{}")
+            meta.update(patch)
+            db.execute("UPDATE jobs SET meta=? WHERE id=?",(packed(meta),jid))
+            return meta
+    def add_pending_input(self,jid,thread_id,turn_id,kind,is_blocking,server_request_id,item_id,payload):
+        now=time.time()
+        iid="inp-"+uuid.uuid4().hex[:12]
+        with self.db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row=db.execute("SELECT conversation,owner FROM jobs WHERE id=?",(jid,)).fetchone()
+            if not row:
+                raise ValueError("未知 job_id")
+            db.execute("""INSERT INTO pending_inputs(id,job_id,conversation,thread_id,turn_id,kind,is_blocking,
+                server_request_id,item_id,payload,status,answer,owner,created,updated)
+                VALUES (?,?,?,?,?,?,?,?,?,?,'pending',NULL,?,?,?)""",
+                (iid,jid,row["conversation"],thread_id,turn_id,kind,1 if is_blocking else 0,
+                 packed(server_request_id) if server_request_id is not None else None,
+                 item_id or "",packed(payload),row["owner"],now,now))
+        return iid
+    @staticmethod
+    def _decode_input(row):
+        item=dict(row)
+        item["is_blocking"]=bool(item["is_blocking"])
+        item["payload"]=json.loads(item["payload"] or "{}")
+        if item.get("server_request_id") is not None:
+            item["server_request_id"]=json.loads(item["server_request_id"])
+        if item.get("answer") is not None:
+            item["answer"]=json.loads(item["answer"])
+        item["can_reply"]=bool(item["status"]=="pending" and item["owner"]==os.getpid())
+        return item
+    def get_pending_input(self,input_id):
+        rows=self.rows("SELECT * FROM pending_inputs WHERE id=?",(input_id,))
+        return self._decode_input(rows[0]) if rows else None
+    def active_pending_inputs(self,jid=None,conversation=None):
+        if jid is not None:
+            rows=self.rows("""SELECT * FROM pending_inputs WHERE job_id=? AND status='pending'
+                ORDER BY is_blocking DESC,created ASC""",(jid,))
+        elif conversation is not None:
+            rows=self.rows("""SELECT * FROM pending_inputs WHERE conversation=? AND status='pending'
+                ORDER BY is_blocking DESC,created ASC""",(conversation,))
+        else:
+            rows=self.rows("SELECT * FROM pending_inputs WHERE status='pending' ORDER BY created ASC")
+        return [self._decode_input(r) for r in rows]
+    def finish_pending_input(self,input_id,status,answer=None):
+        now=time.time()
+        return bool(self.execute("""UPDATE pending_inputs SET status=?,answer=?,updated=?
+            WHERE id=? AND status='pending'""",
+            (status,packed(answer) if answer is not None else None,now,input_id)))
+    def resolve_server_request(self,thread_id,request_id):
+        raw=packed(request_id)
+        now=time.time()
+        with self.db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if thread_id:
+                rows=db.execute("""SELECT id,job_id FROM pending_inputs
+                    WHERE thread_id=? AND server_request_id=? AND status='pending'""",(thread_id,raw)).fetchall()
+            else:
+                rows=db.execute("""SELECT id,job_id FROM pending_inputs
+                    WHERE server_request_id=? AND status='pending'""",(raw,)).fetchall()
+            for r in rows:
+                db.execute("UPDATE pending_inputs SET status='resolved',updated=? WHERE id=?",(now,r["id"]))
+            return [(r["id"],r["job_id"]) for r in rows]
+    def expire_job_inputs(self,jid,status="expired",kinds=None):
+        now=time.time()
+        if kinds:
+            marks=",".join("?" for _ in kinds)
+            return self.execute(f"UPDATE pending_inputs SET status=?,updated=? WHERE job_id=? AND status='pending' AND kind IN ({marks})",
+                                (status,now,jid,*kinds))
+        return self.execute("UPDATE pending_inputs SET status=?,updated=? WHERE job_id=? AND status='pending'",
+                            (status,now,jid))
+    def record_input_reply(self,jid,author,text,ts):
+        with self.db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("UPDATE jobs SET last_event_ts=max(coalesce(last_event_ts,0),?) WHERE id=?",(ts,jid))
+            db.execute("""INSERT INTO events(job_id,conversation,direction,author,type,item_id,body,created)
+                SELECT id,conversation,direction,?,'input_reply',?,?,? FROM jobs WHERE id=?""",
+                (author,uuid.uuid4().hex,text,ts,jid))
     def job(self,jid):
         rows=self.rows("""SELECT j.id AS job_id,j.status,j.thread_id,j.turn_id,j.result,c.topic,c.cwd,j.access,
                         j.abort_reason,j.partial_reply,j.usage,j.usage_source,j.started_at,j.last_event_ts,
                         coalesce(j.duration_sec,? - j.started_at) duration_sec,
                         json_extract(j.meta,'$.model') model,json_extract(j.meta,'$.effort') effort,
+                        json_extract(j.meta,'$.collaboration_mode') collaboration_mode,
+                        json_extract(j.meta,'$.goal') goal,
+                        json_extract(j.meta,'$.goal_status') goal_status,
+                        json_extract(j.meta,'$.goal_budget') goal_budget,
+                        json_extract(j.meta,'$.goal_turns') goal_turns,
                         coalesce((SELECT max(seq) FROM events WHERE job_id=j.id),0) cursor
                         FROM jobs j JOIN conversations c ON c.id=j.conversation WHERE j.id=?""",(time.time(),jid))
         if not rows:
             raise ValueError("未知 job_id")
         job=rows[0]
         job["usage"]=json.loads(job["usage"] or "{}")
+        inputs=self.active_pending_inputs(jid=jid)
+        job["pending_input"]=inputs[0] if inputs else None
         return job
 
     def panel_events(self,cid,cursor):
@@ -253,6 +359,14 @@ class Store:
             else:
                 parts.setdefault(item,[]).append(e["body"])
         return "\n\n".join("".join(chunks) for chunks in parts.values())
+
+    def record_steer(self,jid,text,ts):
+        with self.db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("UPDATE jobs SET last_event_ts=max(coalesce(last_event_ts,0),?) WHERE id=?",(ts,jid))
+            db.execute("""INSERT INTO events(job_id,conversation,direction,author,type,item_id,body,created)
+                SELECT id,conversation,direction,'Antigravity','steer',?,?,? FROM jobs WHERE id=?""",
+                (uuid.uuid4().hex,text,ts,jid))
 
     def event(self,jid,kind,body,item=""):
         self.execute("""INSERT INTO events(job_id,conversation,direction,author,type,item_id,body,created)

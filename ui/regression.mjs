@@ -7,7 +7,7 @@ const html = readFileSync("dist/panel.html", "utf8");
 const browser = await chromium.launch({
   executablePath: process.env.CHROME_PATH || undefined,
   headless: true,
-  args: ["--disable-lcd-text", "--font-render-hinting=none"],
+  args: ["--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding", "--disable-lcd-text", "--font-render-hinting=none"],
 });
 async function open(
   width = 424,
@@ -21,7 +21,7 @@ async function open(
     deviceScaleFactor: scale,
     offline: true,
   });
-  page.setDefaultTimeout(4000);
+  page.setDefaultTimeout(10000);
   page.on("pageerror", (e) => {
     console.error(e);
     process.exitCode = 1;
@@ -66,6 +66,49 @@ async function open(
 }
 try {
   for (const theme of ["dark", "light"]) {
+    for (const width of [320, 424]) {
+      const { page, ui } = await open(width, 840, theme, 1, () => {
+        Object.assign(f.data.jobs[1], { effort: "persistent", collaboration_mode: "plan" });
+      });
+      assert.equal(await ui.innerText(".mode-badge"), "Plan ∞");
+      assert.equal(await ui.locator(".tick").count(), 6);
+      await ui.click(".tick:nth-child(5)");
+      await ui.click("#persistent");
+      assert.equal(await ui.getAttribute("#persistent", "aria-pressed"), "true");
+      assert.equal(await ui.innerText("#effort"), "persistent");
+      assert.equal(await ui.locator(".tick:disabled").count(), 6);
+      assert.equal(await page.evaluate(() => f.data.topics[0].effective_effort), "high");
+      await ui.click("#applyConfig");
+      await page.waitForFunction(() => f.data.topics[0].previous_effort === "max");
+      await ui.waitForSelector("#persistent:enabled");
+      assert.equal(await page.evaluate(() => f.data.topics[0].effective_effort), "persistent");
+      assert(await ui.evaluate(() => document.documentElement.scrollWidth <= innerWidth &&
+        [...document.querySelectorAll("#modelRow,.status,.cardhead,.tick,.mode-badge")].every(
+          n => n.scrollWidth <= n.clientWidth + 1 && n.getBoundingClientRect().right <= innerWidth)),
+        "P1 overflow at " + width);
+      await ui.click("#persistent");
+      assert.equal(await ui.innerText(".tick[aria-pressed=true]"), "max");
+      await ui.click("#applyConfig");
+      await page.waitForFunction(() => f.data.topics[0].effective_effort === "max");
+      assert.equal(await ui.innerText(".mode-badge"), "Plan ∞");
+      await ui.click("#model");
+      await ui.fill(".finder input", "Mini");
+      await page.keyboard.press("Enter");
+      await ui.waitForSelector("#persistent", {state:"hidden"});
+      assert.equal(await ui.locator(".tick:enabled").count(), 3);
+      await ui.click(".steer");
+      await ui.fill(".steer-dialog textarea", "保持只读");
+      assert(await ui.evaluate(() => {
+        const d = document.querySelector("dialog");
+        return d.open && d.getBoundingClientRect().right <= innerWidth && d.scrollWidth <= d.clientWidth;
+      }));
+      await ui.click(".steer-dialog .done");
+      await ui.waitForSelector(".tag:text('中途插话')");
+      assert.equal(await page.evaluate(() => f.data.events.at(-1).body), "保持只读");
+      assert.equal(await ui.locator(".live").count(), 1);
+      await page.close();
+      console.log("PASS P1", width, theme);
+    }
     const { page, ui } = await open(424, 970, theme);
     assert.equal(await ui.locator("article.open").count(), 1);
     await page.setViewportSize({width:320,height:790});

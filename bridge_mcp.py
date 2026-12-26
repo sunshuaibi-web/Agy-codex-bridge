@@ -16,7 +16,7 @@ import agy_client
 import wakeup_daemon as wake
 from bridge_env import (DEFAULT_AGY_MODEL, CONFIG, HIDDEN, build_env, find_agy_exe, find_codex_exe,
                         resolve_cwd, resolve_topic, now_iso, norm_cwd, topic_key_norm, log_err)
-from codex_client import quota_due, Client, UnknownDelivery, resolve_config, EFFORTS, Watchdog
+from codex_client import quota_due, Client, UnknownDelivery, resolve_config, EFFORTS, STANDARD_EFFORTS, Watchdog
 from store import ROOT, Store, DEFAULTS, DIRECTIONS, packed, pid_dead
 
 def run_codex_review(args: dict[str, Any]) -> tuple[str, bool]:
@@ -32,7 +32,7 @@ def run_codex_review(args: dict[str, Any]) -> tuple[str, bool]:
     uncommitted = bool(args.get("uncommitted", not bool(base_branch)))
     model = str(args.get("model") or "").strip()
     effort = str(args.get("effort") or "medium").strip().lower()
-    if effort not in EFFORTS:
+    if effort not in STANDARD_EFFORTS:
         raise ValueError("不支持的思考强度")
 
     codex_exe = find_codex_exe()
@@ -134,7 +134,15 @@ CODEX_TOOLS = [
                 "new_session": {"type": "boolean", "description": "是否强制开新线程（忽略既有绑定）。严禁在遇到写锁/报错重试或仅想换审稿视角时擅自设为 true；仅用户明确要求新开线程时才允许传 true", "default": False},
                 "access": {"type": "string", "enum": ["read-only", "workspace-write", "full"], "description": "执行权限：调研/审阅用 read-only，仅用户明确授权时选择 workspace-write 或 full", "default": "read-only"},
                 "model": {"type": "string", "description": "可选：指定 Codex 模型（自动同步本机最新可用模型目录，留空沿用面板设定或默认）"},
-                "effort": {"type": "string", "enum": list(EFFORTS), "description": "推理强度（常规复核用 low/medium 省额度，复杂架构用 high）", },
+                "effort": {"type": "string", "enum": list(EFFORTS), "description": "以模型 supportedReasoningEfforts 为准。persistent 表示持续推理，仍受超时限制。会话偏好优先，临时覆盖传 override_scope=turn。"},
+                "collaboration_mode": {"type":"string","enum":["default","plan"],"default":"default",
+                                       "description":"仅本轮启用原生 Plan 规划，默认只读。支持原生反问与中途回复不中断模式。"},
+                "enable_consult": {"type":"boolean","default":True,
+                                   "description":"新建线程时是否为 Codex 注册受限只读动态咨询工具 consult_antigravity，允许中途向当前 Antigravity 提问而不中断模式。"},
+                "goal": {"type":"string","maxLength":4000,
+                         "description":"可选：启用 Codex 原生 /goal 长程多轮模式（thread/goal/set）。提供明确目标后由服务端自动跨 turn 续跑直至 complete/paused/blocked，中途仍支持 steer_codex 与 reply_codex_input 且不中断 Goal。"},
+                "goal_budget": {"type":"integer","minimum":10000,
+                                "description":"可选：原生 /goal 模式的 tokenBudget 上限。"},
                 "override_scope":{"type":"string","enum":["turn"],"description":"仅在用户明确要求本轮临时覆盖时使用"},
                 "agy_conversation_id":{"type":"string","format":"uuid"},
 
@@ -153,7 +161,7 @@ CODEX_TOOLS = [
                 "base_branch": {"type": "string", "description": "可选：对比的基准分支名（如 main）；留空则默认审查未提交改动"},
                 "uncommitted": {"type": "boolean", "description": "是否审查当前未提交变更（默认 true）", "default": True},
                 "model": {"type": "string", "description": "可选：指定模型"},
-                "effort": {"type": "string", "enum": list(EFFORTS), "default": "medium"},
+                "effort": {"type": "string", "enum": list(STANDARD_EFFORTS), "default": "medium"},
             },
             "required": ["cwd"],
         },
@@ -287,6 +295,7 @@ URI="ui://bridge/panel.html"
 MIME="text/html;profile=mcp-app"
 _STDOUT_LOCK=threading.Lock()
 FINAL={"completed","failed","cancelled","needs_check"}
+HOLD={"waiting_for_input"}
 
 def tool(name,props,required=(),meta=None,desc=None):
     out={"name":name,"description":desc or name,"inputSchema":{"type":"object","properties":props,"required":list(required)}}
@@ -301,6 +310,22 @@ pane={"ui":{"resourceUri":URI},"com.google.antigravity/ui":{"entrypoints":[
 CODEX_TOOLS[0]["inputSchema"]["properties"]["request_id"]={
     "type":"string","description":"可选：幂等请求键（重试或长任务跟踪时沿用原 request_id，防止重复投递）"}
 CODEX_TOOLS.extend([
+    tool("steer_codex",dict(job_id=string,message={"type":"string","minLength":1}),["job_id","message"],
+         desc="向本进程运行中的 Codex 任务追加指令，沿用同一回合和当前模式（Plan/Persistent/Goal 均不中断）。传原 job_id 与 message，回执不明时先核对任务，勿重复发送。"),
+    tool("reply_codex_input",dict(
+             input_id={"type":"string","description":"待答请求 ID（来自 waiting_for_input 返回的 pending_input.id）"},
+             answer={"type":"string","description":"纯文本回复（适用于动态咨询、异步问题或单题反问）"},
+             answers_map={"type":"object","description":"可选：多题 request_user_input 结构化映射 {question_id: answer 或 [answers]}"}
+         ),["input_id"],
+         desc="回复 Codex 运行中发起的原生反问（requestUserInput）、动态咨询（consult_antigravity）或异步问题，原位恢复同一回合与当前模式而不中断。"),
+    tool("manage_codex_goal",dict(
+             action={"type":"string","enum":["status","pause","resume","clear"],"description":"目标控制动作"},
+             job_id={"type":"string","description":"可选：任务 job_id（自动解析其 thread_id）"},
+             thread_id={"type":"string","description":"可选：显式指定 Codex thread_id"},
+             objective={"type":"string","maxLength":4000,"description":"可选：resume 时更新目标描述"},
+             token_budget={"type":"integer","minimum":10000,"description":"可选：更新 tokenBudget"}
+         ),["action"],
+         desc="查询、暂停、恢复或清除 Codex 原生 /goal 目标状态（thread/goal/get|set|clear）。"),
     tool("open_bridge_panel",{
              "view":{"type":"string","enum":["dialogue","wake"],"description":"可选：默认打开页签（dialogue=实时对话，wake=额度与唤醒）"},
              "agy_conversation_id":{"type":"string","description":"可选：当前 Antigravity 对话窗口 UUID；传入后面板自动定向到该窗口绑定的 Codex 会话"},
@@ -311,7 +336,7 @@ CODEX_TOOLS.extend([
     tool("panel_poll",{"conversation_id":{"type":"integer"},"topic":string,"cursor":{"type":"integer"},"force_quota":{"type":"boolean"},"agy_conversation_id":string},meta=app_only,
          desc="供前端面板轮询的内部零 Token 聚合接口。"),
     tool("panel_action",{"action":string,"payload":{"type":"object"}},["action"],app_only,
-         desc="供前端面板执行设置保存、预约/取消续跑、立即预热或取消任务的内部接口。"),
+         desc="供前端面板执行设置保存、预约/取消续跑、立即预热、插话或取消任务的内部接口。"),
     tool("get_codex_task_status",{"job_id":{"type":"string","description":"ask_codex 120s 交接返回的 job_id"},"cursor":{"type":"integer","description":"可选：增量事件游标 seq"}},["job_id"],
          desc="查询 120 秒交接后仍在后台运行的 Codex 任务状态、增量回复与最终结果。"),
     tool("cancel_codex_task",{"job_id":{"type":"string","description":"要中止的后台任务 job_id"}},["job_id"],
@@ -345,12 +370,13 @@ class Bridge:
         self.stop=threading.Event()
         self.recover()
     def recover(self):
-        for row in self.store.rows("SELECT id,owner FROM jobs WHERE status IN ('queued','running','stopping')"):
+        for row in self.store.rows("SELECT id,owner FROM jobs WHERE status IN ('queued','running','waiting_for_input','stopping')"):
             if pid_dead(row["owner"]):
                 partial=self.store.partial(row["id"])
+                self.store.expire_job_inputs(row["id"],"expired")
                 self.store.execute("""UPDATE jobs SET status='needs_check',result=?,partial_reply=?,
                     abort_reason=coalesce(abort_reason,'error'),duration_sec=max(0,last_event_ts-started_at)
-                    WHERE id=? AND owner=? AND status IN ('queued','running','stopping')""",
+                    WHERE id=? AND owner=? AND status IN ('queued','running','waiting_for_input','stopping')""",
                     ("原进程已退出，待核对\n"+partial,partial,row["id"],row["owner"]))
     def submit(self,args,receipt=None):
         if int(os.environ.get("AGY_CODEX_BRIDGE_DEPTH","0")):
@@ -363,6 +389,21 @@ class Bridge:
         if explicit and not args.get("topic"):
             topic="explicit-"+explicit
         access=args.get("access","read-only")
+        if self.mode=="codex":
+            if args.get("collaboration_mode","default") not in ("default","plan"):
+                raise ValueError("collaboration_mode 仅支持 default 或 plan")
+            if "persistent" in args:
+                raise ValueError('请使用 effort="persistent"')
+            if "goal" in args and args.get("goal") is not None:
+                if not isinstance(args["goal"],str) or not args["goal"].strip():
+                    raise ValueError("goal 必须为非空字符串")
+                if len(args["goal"].strip())>4000:
+                    raise ValueError("goal 长度不能超过 4000 字符")
+            if args.get("goal_budget") is not None:
+                if isinstance(args["goal_budget"],bool) or int(args["goal_budget"])<10000:
+                    raise ValueError("goal_budget 需为不少于 10000 的整数")
+            if args.get("collaboration_mode")=="plan" and "access" not in args:
+                access="read-only"
         allowed=("read-only","full","workspace-write") if self.mode=="codex" else ("read-only","write")
         if access not in allowed:
             raise ValueError("不支持的 access")
@@ -392,6 +433,13 @@ class Bridge:
                     if args.get("override_scope") not in (None,"turn"):
                         raise ValueError("未知 override_scope")
                     meta=resolve_config(catalog,prefs,args,history)
+                    meta["collaboration_mode"]=args.get("collaboration_mode","default")
+                    meta["enable_consult"]=bool(args.get("enable_consult",True))
+                    if args.get("goal"):
+                        meta["goal"]=args["goal"].strip()
+                        meta["goal_status"]="active"
+                    if args.get("goal_budget") is not None:
+                        meta["goal_budget"]=int(args["goal_budget"])
                     base=resolve_config(catalog,prefs,{} if meta["override_scope"] else args,history,False)
                     meta["baseline"]={k:base[k] for k in ("model","effort")}
                     self.store.execute("UPDATE jobs SET meta=? WHERE id=?",(packed(meta),jid))
@@ -412,7 +460,8 @@ class Bridge:
                     with self.store.db() as db:
                         self.store.bind(db,rec)
                 model_label=f"{meta['model']} · {meta['effort']}" if self.mode=="codex" else (result.get("model") or "默认模型")
-                msg=result["reply"]+"\n\n"+f"会话 {sid} ｜ {job['topic']} ｜ {model_label} ｜ {time.monotonic()-tic:.1f}s ｜ 用量 {packed(result.get('usage',{}))}"
+                goal_note=f" ｜ Goal:{result['goal_status']}({result.get('goal_turns',0)}轮)" if result.get("goal_status") else ""
+                msg=result["reply"]+"\n\n"+f"会话 {sid} ｜ {job['topic']} ｜ {model_label}{goal_note} ｜ {time.monotonic()-tic:.1f}s ｜ 用量 {packed(result.get('usage',{}))}"
                 if result.get("files"):
                     msg+="\n涉及文件："+", ".join(result["files"])
                 status="completed"
@@ -436,7 +485,7 @@ class Bridge:
         self.store.execute("""UPDATE jobs SET abort_reason='user_cancel',
             duration_sec=CASE WHEN status='queued' THEN 0 ELSE duration_sec END,
             status=CASE status WHEN 'queued' THEN 'cancelled' ELSE 'stopping' END
-            WHERE id=? AND status IN ('queued','running')""",(jid,))
+            WHERE id=? AND status IN ('queued','running','waiting_for_input')""",(jid,))
         return self.store.job(jid)
     def refresh(self,force=False):
         if not self.refresh_lock.acquire(False):
@@ -472,10 +521,12 @@ class Bridge:
             prefs=json.loads(t.pop("codex_prefs") or "{}")
             bound=json.loads(t.pop("codex") or "{}")
             cfg=resolve_config(catalogs[cwd],prefs,{},bound.get("baseline",bound),False)
-            t.update(effective_model=cfg["model"],effective_effort=cfg["effort"],pinned=bool(prefs))
+            t.update(effective_model=cfg["model"],effective_effort=cfg["effort"],
+                     previous_effort=prefs.get("previous_effort"),pinned=bool(prefs))
         events=s.panel_events(cid,int(args.get("cursor") or 0))
-        active_rows=s.rows("SELECT id,conversation FROM jobs WHERE status IN ('queued','running','stopping') ORDER BY created DESC LIMIT 1")
+        active_rows=s.rows("SELECT id,conversation FROM jobs WHERE status IN ('queued','running','waiting_for_input','stopping') ORDER BY created DESC LIMIT 1")
         active_job=active_rows[0] if active_rows else None
+        pending_inputs=s.active_pending_inputs(conversation=cid) if cid>=0 else []
         quota=s.get("quota_cache_json",{})
         refresh=s.get("quota_refresh",{})
         queue=s.rows("SELECT * FROM wakeups ORDER BY id DESC LIMIT 50")
@@ -487,11 +538,18 @@ class Bridge:
         return dict(models=catalogs.get(scope["cwd"],{}) if scope else {},topics=topics,conversation=cid,
                     active_job_id=active_job["id"] if active_job else "",
                     active_conversation=active_job["conversation"] if active_job else -1,
+                    pending_inputs=pending_inputs,
                     events=events,cursor=max((e["seq"] for e in events),default=args.get("cursor",0)),
                     jobs=s.rows("""SELECT id,status,thread_id,access,started_at,last_event_ts,abort_reason,
                         coalesce(duration_sec,? - started_at) duration_sec,
-                        json_extract(meta,'$.model') model,json_extract(meta,'$.effort') effort
-                        FROM jobs WHERE conversation=? ORDER BY created DESC""",(time.time(),cid)),
+                        json_extract(meta,'$.model') model,json_extract(meta,'$.effort') effort,
+                        json_extract(meta,'$.collaboration_mode') collaboration_mode,
+                        json_extract(meta,'$.goal') goal,
+                        json_extract(meta,'$.goal_status') goal_status,
+                        json_extract(meta,'$.goal_turns') goal_turns,
+                        (status IN ('running','waiting_for_input') AND direction='agy_to_codex' AND owner=? AND turn_id IS NOT NULL) can_steer,
+                        (status IN ('running','waiting_for_input') AND direction='agy_to_codex' AND owner=? AND json_extract(meta,'$.goal_status')='active') can_manage_goal
+                        FROM jobs WHERE conversation=? ORDER BY created DESC""",(time.time(),os.getpid(),os.getpid(),cid)),
                     quota=quota,quota_refresh={k:refresh.get(k,0) for k in ("failures","retry_at")},quota_error=s.get("quota_error"),settings={k:s.get(k) for k in DEFAULTS if k!="quota_cache_json"},
                     wakeups=queue,recent=wake.recent(),daemon=wake.status(s))
     def action(self,a):
@@ -552,6 +610,8 @@ class Bridge:
             catalog=self.client.models(cwd=row[0]["cwd"],wait=bool(values))
             bound=json.loads(row[0]["codex"] or "{}")
             cfg=resolve_config(catalog,values,{},bound.get("baseline",bound),bool(values))
+            if values.get("effort")=="persistent" and p.get("previous_effort") in STANDARD_EFFORTS:
+                values["previous_effort"]=p["previous_effort"]
             if not self.store.execute("UPDATE conversations SET codex_prefs=? WHERE id=? AND session_uid=?",(packed(dict(values,updated_at=now_iso())) if values else None,cid,uid)):
                 raise ValueError("会话不存在")
             return cfg
@@ -573,6 +633,21 @@ class Bridge:
             wake.request_now(self.store,int(p["id"]))
         elif action=="warmup_now":
             return {"status":wake.warmup(self.store,self.client,True)}
+        elif action=="steer_job":
+            if not uid or not self.store.rows("""SELECT 1 FROM jobs j JOIN conversations c ON c.id=j.conversation
+                    WHERE j.id=? AND c.id=? AND c.session_uid=?""",(p.get("job_id"),p.get("conversation_id"),uid)):
+                raise ValueError("会话与任务不匹配，请刷新面板")
+            return self.dispatch("steer_codex",p)
+        elif action=="reply_input":
+            if not uid or not self.store.rows("""SELECT 1 FROM pending_inputs pi JOIN conversations c ON c.id=pi.conversation
+                    WHERE pi.id=? AND c.id=? AND c.session_uid=?""",(p.get("input_id"),p.get("conversation_id"),uid)):
+                raise ValueError("会话与待答请求不匹配，请刷新面板")
+            return self.client.reply_input(p.get("input_id"),p.get("answer"),p.get("answers_map"),author="用户")
+        elif action=="goal_control":
+            if not uid or not self.store.rows("""SELECT 1 FROM jobs j JOIN conversations c ON c.id=j.conversation
+                    WHERE j.id=? AND c.id=? AND c.session_uid=?""",(p.get("job_id"),p.get("conversation_id"),uid)):
+                raise ValueError("会话与任务不匹配，请刷新面板")
+            return self.dispatch("manage_codex_goal",dict(job_id=p.get("job_id"),action=p.get("goal_action") or p.get("action")))
         elif action=="cancel_job":
             return self.cancel(p["job_id"])
         elif action=="rename_conversation":
@@ -604,7 +679,41 @@ class Bridge:
                     wake.deliver(self.store,w,self.client.quota(),time.time(),self.client,resume)
             except Exception as exc:
                 log_err(f"owner reconciliation: {exc}")
+    def request_pool(self,msg):
+        name=(msg.get("params") or {}).get("name")
+        return self.work if name in ("codex_review","list_antigravity_models") else self.control
+
     def dispatch(self,name,args):
+        if name=="steer_codex" and self.mode=="codex":
+            if int(os.environ.get("AGY_CODEX_BRIDGE_DEPTH","0")):
+                raise PermissionError("已拦截递归互调")
+            jid=args.get("job_id")
+            if not isinstance(jid,str) or not jid.strip():
+                raise ValueError("job_id 不能为空")
+            job=self.store.job(jid)
+            if job["status"] not in ("running","waiting_for_input"):
+                raise ValueError(f"任务未运行（{job['status']}）")
+            if not self.store.rows("SELECT 1 FROM jobs WHERE id=? AND direction='agy_to_codex' AND owner=?",(jid,os.getpid())):
+                raise ValueError("请通过发起该 Codex 任务的桥接进程插话")
+            if not job["thread_id"] or not job["turn_id"]:
+                raise ValueError("turn_id 尚未就绪，请稍后重试。CLI 回退通道不支持插话")
+            return self.client.steer(job["thread_id"],job["turn_id"],args.get("message"))
+        if name=="reply_codex_input" and self.mode=="codex":
+            if int(os.environ.get("AGY_CODEX_BRIDGE_DEPTH","0")):
+                raise PermissionError("已拦截递归互调")
+            iid=args.get("input_id")
+            if not isinstance(iid,str) or not iid.strip():
+                raise ValueError("input_id 不能为空")
+            return self.client.reply_input(iid,args.get("answer"),args.get("answers_map"),author="Antigravity")
+        if name=="manage_codex_goal" and self.mode=="codex":
+            if int(os.environ.get("AGY_CODEX_BRIDGE_DEPTH","0")):
+                raise PermissionError("已拦截递归互调")
+            tid=args.get("thread_id")
+            if not tid and args.get("job_id"):
+                tid=self.store.job(args["job_id"]).get("thread_id")
+            if not isinstance(tid,str) or not tid.strip():
+                raise ValueError("请提供有效 thread_id 或已就绪的 job_id")
+            return self.client.manage_goal(tid,args.get("action"),args.get("objective"),args.get("token_budget"))
         if name=="open_bridge_panel":
             a=args if isinstance(args,dict) else {}
             view="wake" if a.get("view")=="wake" else "dialogue"
@@ -698,7 +807,7 @@ def poll_pending(store,pending,send):
     for rid,(jid,frame,deadline,token) in list(pending.items()):
         try:
             job=store.job(jid)
-            if job["status"] not in FINAL and time.monotonic()<deadline:
+            if job["status"] not in FINAL and job["status"] not in HOLD and time.monotonic()<deadline:
                 continue
             result=finish_result(job)
         except Exception:
@@ -750,7 +859,7 @@ def serve(mode):
                 break
             if "id" not in msg:
                 continue
-            pool=b.work if msg.get("params",{}).get("name") in ("codex_review","list_antigravity_models") else b.control
+            pool=b.request_pool(msg)
             pool.submit(process,msg,frame,time.monotonic())
     finally:
         b.stop.set()
@@ -763,7 +872,11 @@ def finish_result(job):
         response=tool_result(job["result"] or job["status"],job["status"]!="completed")
         response["structuredContent"]={k:v for k,v in job.items() if k!="result"}
         return response
-    return tool_result({k:job[k] for k in ("job_id","topic","thread_id","status","cursor")})
+    out={k:job[k] for k in ("job_id","topic","thread_id","turn_id","status","cursor","goal_status","goal_turns") if job.get(k) is not None}
+    if job.get("pending_input"):
+        out["pending_input"]=job["pending_input"]
+        out["hint"]="Codex 正在等待回复（未中断当前模式），请调用 reply_codex_input(input_id=..., answer=...) 原位续跑。"
+    return tool_result(out)
 
 if __name__=="__main__":
     parser=argparse.ArgumentParser()

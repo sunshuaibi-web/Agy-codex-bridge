@@ -23,7 +23,8 @@ export function fixture(english = false) {
         "xhigh",
         "max",
         "ultra",
-      ].slice(0, 6 - i),
+        "persistent",
+      ].slice(0, i === 0 ? 7 : 6 - i),
       defaultReasoningEffort: "medium",
     }),
   );
@@ -74,6 +75,7 @@ export function fixture(english = false) {
     id,
     status: i ? "running" : "completed",
     duration_sec: 42,
+    can_steer: i === 1,
     model: models[0].id,
     effort: i ? "high" : "medium",
     last_event_ts: now,
@@ -112,6 +114,7 @@ export function fixture(english = false) {
       case "set_topic_config":
         x.effective_model = p.model || models[0].id;
         x.effective_effort = p.effort || "medium";
+        x.previous_effort = p.previous_effort;
         x.pinned = !!p.model;
         return { model: x.effective_model, effort: x.effective_effort };
       case "rename_conversation":
@@ -127,6 +130,10 @@ export function fixture(english = false) {
           matched:true,request_id:"sample",later:"unknown",partial:"示例正文",status:"cancelled"};
       case "preview_wakeup":
         return {blocked_reason:"等待重置及缓冲"};
+      case "steer_job":
+        add(p.job_id, "steer", p.message);
+        Object.assign(events.at(-1), { author: "Antigravity", item_id: "steer-" + events.length });
+        break;
       case "cancel_job":
         jobs.find((j) => j.id === p.job_id).status = "cancelled";
         break;

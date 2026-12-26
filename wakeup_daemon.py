@@ -266,6 +266,9 @@ def deliver(store,w,q,now,client=None,owner_call=None):
             return
         if owner_call:
             status=owner_call(w)
+        elif (cfg:=store.wake_config(tid,w["interrupted_turn_id"])).get("collaboration_mode")=="plan" or cfg.get("goal"):
+            # Neither desktop queue nor exec resume can enforce Plan or native Goal mode.
+            return  # finally marks this reservation needs_check
         elif gui:
             cmd=[find_codex_exe(),*CONFIG,"queue","--thread",tid,"--message",w["prompt"],"--resume","-C",w["cwd"]]
             p=subprocess.run(cmd,creationflags=HIDDEN,env=build_env(),capture_output=True,timeout=45)

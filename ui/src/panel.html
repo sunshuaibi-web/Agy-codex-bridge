@@ -15,7 +15,11 @@
     </div>
     <div id="renameRow" class="line" hidden><input class="edit" id="renameInput" maxlength="80" placeholder="留空恢复默认名称"><button id="saveRename" class="done">保存</button><button id="cancelRename">取消</button></div>
     <div class="cfg" id="modelRow"><button class="trigger model" id="model" aria-label="模型"></button>
-      <button class="trigger effort" id="effort" aria-label="思考强度"></button><button class="apply" id="applyConfig" disabled></button></div>
+      <button class="trigger effort" id="effort" aria-label="思考强度"></button>
+      <button id="persistent" aria-label="Persistent" aria-pressed="false" hidden>
+        <svg width="21" height="20" viewBox="0 0 24 22" fill="none" aria-hidden="true"><path d="M12 11C9.6 7.8 8 6.2 5.9 6.2a4.8 4.8 0 0 0 0 9.6C10.3 15.8 13.7 6.2 18.1 6.2a4.8 4.8 0 0 1 0 9.6C16 15.8 14.4 14.2 12 11Z" stroke="currentColor" stroke-width="2.2"/></svg>
+      </button>
+      <button class="apply" id="applyConfig" disabled></button></div>
     <div id="actions" hidden><button id="autoConfig">恢复自动</button><button id="refreshModels">刷新模型目录</button><button id="delTopic" disabled>删除主题</button></div>
     </div>
   </div>
@@ -31,6 +35,7 @@
 <div id="qerr" hidden></div>
 <section id="chat">
   <div id="active"></div>
+  <div id="pendingInputs" hidden></div>
   <div class="tools">
     <span class="total" id="messageCount">0 条消息</span>
     <button id="expandMessages">全部展开</button>

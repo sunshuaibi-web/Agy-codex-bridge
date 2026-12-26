@@ -101,10 +101,17 @@ export function mount(
 
   function syncSlider() {
     const trigger = $("effort");
+    const toggle = $("persistent");
+    const persistent = trigger.value === "persistent";
+    toggle.hidden = !trigger.items?.some(([id]) => id === "persistent");
+    toggle.disabled = trigger.disabled;
+    toggle.setAttribute("aria-pressed", String(persistent));
+    toggle.title = persistent ? t("关闭持续推理，恢复上一档", "Restore previous effort")
+      : t("持续推理 · Persistent", "Persistent reasoning");
     const index = levels.indexOf(trigger.value);
     const allowed = new Set(trigger.items?.map(([id]) => id));
     ticks.forEach((tick, i) => {
-      tick.disabled = trigger.disabled || !allowed.has(levels[i]);
+      tick.disabled = persistent || trigger.disabled || !allowed.has(levels[i]);
       tick.setAttribute("aria-pressed", String(i === index && !tick.disabled));
     });
     const valid = enabledLevels();
@@ -586,6 +593,7 @@ export function mount(
     dispatching: "投递中",
     queued: "已排队",
     running: "运行中",
+    waiting_for_input: "等待回复",
     completed: "已完成",
     failed: "失败",
     needs_check: "待核对",
@@ -657,6 +665,7 @@ export function mount(
 
   let draft = false,
     saving = false;
+  let previousEffort;
   function renderConfig(data) {
     const list = data.models?.models || [];
     const current = data.topics.find((t) => String(t.id) === topic);
@@ -668,7 +677,10 @@ export function mount(
         : [["", "加载模型目录…"]],
       editing ? $("model").value : list.length ? current?.effective_model : "",
     );
-    if (!editing) renderEffort(current?.effective_effort);
+    if (!editing) {
+      previousEffort = current?.previous_effort;
+      renderEffort(current?.effective_effort);
+    }
     const target = list.find((x) => x.id === $("model").value);
     const dirty =
       draft &&
@@ -701,6 +713,20 @@ export function mount(
       efforts.includes(preferred) ? preferred : model?.defaultReasoningEffort,
     );
   }
+  $("persistent").onclick = () => {
+    const value = $("effort").value;
+    if (value === "persistent") {
+      const model = snapshot.models.models.find(m => m.id === $("model").value);
+      const normal = [previousEffort, model.defaultReasoningEffort, ...levels].find(
+        x => levels.includes(x) && model.supportedReasoningEfforts.includes(x));
+      if (!normal) return;
+      renderEffort(normal);
+    } else {
+      previousEffort = value;
+      renderEffort("persistent");
+    }
+    $("effort").onchange();
+  };
   $("model").onchange = () => {
     draft = true;
     renderEffort($("effort").value);
@@ -722,6 +748,7 @@ export function mount(
         model: $("model").value,
         effort: $("effort").value,
       });
+    if (payload.effort === "persistent") payload.previous_effort = previousEffort;
     saving = true;
     renderConfig(snapshot);
     try {
@@ -737,6 +764,7 @@ export function mount(
         Object.assign(current, {
           effective_model: result.model,
           effective_effort: result.effort,
+          previous_effort: payload.previous_effort,
           pinned: !auto,
         });
       if (!auto) motion.sparks($("applyConfig"));
@@ -1132,13 +1160,19 @@ export function mount(
       model?.match(/^(gemini-.+)-(low|medium|high|xhigh|max|ultra)$/i);
     if (gemini && !effort) effort = gemini[2];
     const missing = t("未知", "Unknown");
-    const label = (model || t("模型未知","Model unknown")) + " · " +
+    const special = {
+      steer: t("中途插话", "Steer"),
+      input_request: t("中途提问", "Question"),
+      input_reply: t("回复", "Reply"),
+    }[card.kind];
+    const label = special ||
+      (model || t("模型未知","Model unknown")) + " · " +
       (effort || t("强度未知","Effort unknown"));
     if (card.tag.title !== label) {
       const compact = (gemini ? gemini[1] : model || "")
         .replace(/^gpt-(\d+(?:\.\d+)?)-/i, "$1 ")
         .replace(/^gemini-(\d+(?:\.\d+)?)-/i, "Gemini $1 ");
-      card.tag.textContent = !model && !effort ? t("模型未知", "Model unknown") :
+      card.tag.textContent = special ? label : !model && !effort ? t("模型未知", "Model unknown") :
         (compact || missing) + " · " + (effort || missing);
       card.tag.dataset.level = effort || "";
       card.tag.title = label;
@@ -1319,7 +1353,7 @@ export function mount(
         limitFailedJobs.add(e.job_id);
       const key = JSON.stringify([
         e.job_id,
-        ["prompt", "error"].includes(e.type) ? e.type : "reply",
+        ["prompt", "error", "steer", "input_request", "input_reply"].includes(e.type) ? e.type : "reply",
         e.item_id,
       ]);
       if (!bubbles.has(key)) bubbles.set(key, createCard(e));
@@ -1348,6 +1382,126 @@ export function mount(
       );
     if (firstLoad && data.events.length && !english && !popup)
       window.scrollTo({top:0});
+  }
+
+  function openSteer(jobId) {
+    const target = { ...topicRef(), job_id: jobId };
+    const dialog = el("dialog", null, "steer-dialog");
+    const title = t("中途插话", "Steer Codex");
+    dialog.setAttribute("aria-label", title);
+    const input = el("textarea");
+    input.placeholder = t("补充本轮指令，保持当前模式", "Add instructions to this turn");
+    input.setAttribute("aria-label", input.placeholder);
+    const error = el("p");
+    error.setAttribute("role", "alert");
+    const closeButton = button(t("取消", "Cancel"), () => dialog.close());
+    const send = button(t("发送", "Send"), async () => {
+      if (!input.value.trim() || send.disabled) return;
+      send.disabled = input.disabled = true;
+      try {
+        await call("panel_action", { action: "steer_job", payload: { ...target, message: input.value } });
+        dialog.close();
+        schedule();
+      } catch (e) {
+        error.textContent = e.message;
+        input.disabled = false;
+        input.focus();
+      }
+    }, "done");
+    send.disabled = true;
+    input.oninput = () => { send.disabled = !input.value.trim(); };
+    dialog.append(el("strong", title), input, error, div("line", closeButton, send));
+    dialog.onclose = () => dialog.remove();
+    root.append(dialog);
+    dialog.showModal();
+    input.focus();
+  }
+
+  function renderPendingInputs(data) {
+    const host = $("pendingInputs");
+    if (!host) return;
+    const list = data.pending_inputs || [];
+    host.hidden = !list.length;
+    const existing = new Map([...host.children].map((n) => [n.dataset.inputId, n]));
+    for (const item of list) {
+      let card = existing.get(item.id);
+      existing.delete(item.id);
+      if (card) {
+        const sendBtn = card.querySelector(".input-send");
+        if (sendBtn && !card.dataset.sending) {
+          sendBtn.disabled = !item.can_reply || !card.querySelector("textarea").value.trim();
+        }
+        continue;
+      }
+      const p = item.payload || {};
+      const qs = Array.isArray(p.questions) ? p.questions : [];
+      const primaryQ = qs[0] || {};
+      const titleText = p.question || primaryQ.question || primaryQ.title || primaryQ.header || t("Codex 等待你的回复", "Codex needs your input");
+      const rawOpts = (Array.isArray(p.options) && p.options.length ? p.options : primaryQ.options) || [];
+      const optLabels = rawOpts.map((o) => (typeof o === "string" ? o : o?.label || String(o))).filter(Boolean);
+      const isDecision = Boolean(p.needs_user_decision || item.kind === "request_user_input");
+      const kindLabel = item.kind === "dynamic_tool"
+        ? (isDecision ? t("需用户拍板", "Decision") : t("Agent 咨询", "Consult"))
+        : item.kind === "async_question" ? t("异步提问", "Async Q") : t("Plan 问答", "Plan Q");
+
+      card = el("div", null, "input-card" + (isDecision ? " decision" : ""));
+      card.dataset.inputId = item.id;
+      const head = div("input-head",
+        el("span", kindLabel, "input-pill"),
+        el("span", t("不中断当前模式", "Keeps mode active"), "input-hint"),
+      );
+      const body = el("div", titleText, "input-q");
+      card.append(head, body);
+      if (p.context_summary) card.append(el("div", p.context_summary, "input-sub"));
+      if (p.recommendation) card.append(el("div", t("建议：", "Suggestion: ") + p.recommendation, "input-rec"));
+
+      const ta = el("textarea");
+      ta.rows = 2;
+      ta.placeholder = item.can_reply
+        ? t("输入回复或点选上方选项，发送后原回合继续…", "Reply to resume this turn…")
+        : t("需在原桥接进程中回复", "Reply via owning bridge process");
+      ta.disabled = !item.can_reply;
+      const err = el("div", "", "input-err");
+      const send = button(t("发送回复", "Reply"), async () => {
+        const val = ta.value.trim();
+        if (!val || send.disabled) return;
+        card.dataset.sending = "1";
+        send.disabled = ta.disabled = true;
+        err.textContent = "";
+        try {
+          await call("panel_action", { action: "reply_input", payload: { ...topicRef(), input_id: item.id, answer: val } });
+          card.remove();
+          if (!host.childElementCount) host.hidden = true;
+          notify(t("已回复 Codex，原回合继续", "Replied to Codex"));
+          schedule();
+        } catch (e) {
+          delete card.dataset.sending;
+          err.textContent = e.message;
+          ta.disabled = !item.can_reply;
+          send.disabled = !item.can_reply || !ta.value.trim();
+        }
+      }, "done input-send");
+      send.disabled = true;
+      ta.oninput = () => { send.disabled = !item.can_reply || !ta.value.trim(); };
+
+      if (optLabels.length) {
+        const chips = div("input-chips");
+        for (const label of optLabels.slice(0, 6)) {
+          const chip = button(label, () => {
+            if (!item.can_reply) return;
+            ta.value = label;
+            ta.dispatchEvent(new Event("input"));
+            ta.focus();
+          }, "input-chip");
+          chip.disabled = !item.can_reply;
+          chips.append(chip);
+        }
+        card.append(chips);
+      }
+      card.append(ta, err, div("input-foot", send));
+      host.append(card);
+    }
+    existing.forEach((n) => n.remove());
   }
 
   function progressLabel(j) {
@@ -1402,7 +1556,7 @@ export function mount(
       : "";
     renderConfig(data);
     const hasActiveJob = data.jobs.some((j) =>
-      ["running", "queued", "stopping"].includes(j.status),
+      ["running", "waiting_for_input", "queued", "stopping"].includes(j.status),
     );
     $("manage").disabled = false;
     $("renameTopic").disabled = !topic;
@@ -1410,7 +1564,8 @@ export function mount(
 
     const selection = getSelection();
     const interacting =
-      popup || draft || saving || busy || !$("renameRow").hidden ||
+      popup || draft || saving || busy || root.querySelector(".steer-dialog") ||
+      root.querySelector("#pendingInputs textarea:focus") || !$("renameRow").hidden ||
       !$("wake").hidden ||
       (!selection.isCollapsed && selection.containsNode($("messages"), true)) ||
       $("messages").querySelector(".copying,.copied");
@@ -1450,12 +1605,13 @@ export function mount(
     }
 
     renderMessages(data);
+    renderPendingInputs(data);
 
     const pending = new Map(
       [...$("active").children].map((x) => [x.dataset.key, x]),
     );
     for (const j of data.jobs) {
-      const live = ["running", "queued", "stopping"].includes(j.status);
+      const live = ["running", "waiting_for_input", "queued", "stopping"].includes(j.status);
       const reserve =
         j.status === "failed" && j.thread_id && limitFailedJobs.has(j.id);
       if (!live && !reserve) continue;
@@ -1467,8 +1623,11 @@ export function mount(
           ? div(
               "status",
               wave(),
+              span("mode-badge"),
               span("phase"),
               span("clock"),
+              btn("steer", t("中途插话", "Steer Codex"), () => openSteer(j.id), ic("MessageSquareText", 15)),
+              btn("goal-pause", t("暂停 Goal", "Pause Goal"), () => action("goal_control", { ...topicRef(), job_id: j.id, goal_action: "pause" }), ic("Timer", 14)),
               btn(
                 "stop",
                 t("停止", "Stop"),
@@ -1502,6 +1661,13 @@ export function mount(
             () => bar.firstChild.classList.remove("hot"),
             Math.max(0, 10000 + j.last_event_ts * 1000 - Date.now()),
           );
+        const badge = bar.querySelector(".mode-badge");
+        const goalTag = j.goal_status === "active" ? ("Goal" + (j.goal_turns > 0 ? "·" + j.goal_turns : "")) : "";
+        badge.textContent = [j.collaboration_mode === "plan" && "Plan", goalTag, j.effort === "persistent" && "∞"]
+          .filter(Boolean).join(" ");
+        badge.hidden = !badge.textContent;
+        bar.querySelector(".steer").hidden = !j.can_steer || !["running", "waiting_for_input"].includes(j.status);
+        bar.querySelector(".goal-pause").hidden = !j.can_manage_goal;
         const parts = progressLabel(j).split(" · ");
         bar.querySelector(".clock").textContent = parts.pop();
         bar.querySelector(".phase").textContent = parts.join(" · ");

@@ -2253,3 +2253,178 @@ article.cx.live.tall:after {
     display: none;
   }
 }
+
+/* Persistent is a separate effort, never a seventh stop on the spectrum. */
+.deck .cfg:has(#persistent:not([hidden])) {
+  padding-inline-end: 3px; /* room for the save trail */
+  grid-template-columns: minmax(0, 1fr) repeat(2, 32px);
+}
+@container (max-width:365px) {
+  .deck .cfg:has(#persistent:not([hidden])) {
+    grid-template-columns: minmax(0, 1fr) repeat(2, 30px);
+    gap: 5px;
+  }
+}
+#persistent, .mode-badge, .steer {
+  color: var(--blue);
+  background: color-mix(in srgb, var(--blue) 10%, transparent);
+  border-radius: 10px;
+  flex: none;
+}
+#persistent {
+  height: 31px;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--blue) 14%, transparent);
+}
+#persistent:hover, .steer:hover {
+  background: color-mix(in srgb, var(--blue) 18%, transparent);
+}
+#persistent, #applyConfig { transition-property: transform, background-color }
+.deck:has(#persistent[aria-pressed=true]) .tick:disabled {
+  color: var(--secondary);
+  opacity: .78;
+}
+#persistent[aria-pressed=true] {
+  background: linear-gradient(135deg, #8960f8, #5831c9 80%, #9a569d);
+  color: white;
+  box-shadow: inset 0 1px 1px #fff6, 0 2px 9px #6236da42;
+}
+.mode-badge { padding: 1px 6px; font-weight: 650; font-size: 11px; white-space: nowrap }
+.status .clock, .status .stop { flex: none }
+.steer { width: 26px; height: 26px; margin-left: auto; border-radius: 50% }
+.steer:not([hidden]) + .stop { margin-left: 0 }
+.steer-dialog {
+  width: min(340px, calc(100% - 28px));
+  background: var(--surface);
+  color: var(--ink);
+  padding: 16px;
+  border: 1px solid color-mix(in srgb, var(--blue) 18%, transparent);
+  border-radius: 18px;
+  box-shadow: var(--shadow);
+}
+.steer-dialog::backdrop { background: #170d354f }
+.steer-dialog textarea {
+  display: block;
+  margin: 12px 0;
+  width: 100%;
+  min-height: 84px;
+  padding: 9px;
+  resize: vertical;
+  color: inherit;
+  font: inherit;
+  border: 0;
+  background: var(--well);
+  border-radius: 10px;
+}
+.steer-dialog p { color: var(--danger); overflow-wrap: anywhere }
+.steer-dialog .line { margin-top: 10px; justify-content: flex-end; gap: 18px }
+
+/* P2/P3 pending input consultation card & Goal pause control */
+.goal-pause {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  flex: none;
+  color: var(--hot);
+  background: color-mix(in srgb, var(--hot) 12%, transparent);
+}
+.goal-pause:hover {
+  background: color-mix(in srgb, var(--hot) 22%, transparent);
+}
+.goal-pause:not([hidden]) + .stop { margin-left: 0 }
+#pendingInputs {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.input-card {
+  border-radius: 14px;
+  padding: 10px 12px;
+  background: var(--surface);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--uv) 34%, transparent), var(--shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.input-card.decision {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--hot) 44%, transparent), var(--shadow);
+}
+.input-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.input-pill {
+  font-size: 11px;
+  font-weight: 650;
+  padding: 2px 7px;
+  border-radius: 999px;
+  color: var(--blue);
+  background: color-mix(in srgb, var(--blue) 12%, transparent);
+}
+.input-card.decision .input-pill {
+  color: var(--hot);
+  background: color-mix(in srgb, var(--hot) 14%, transparent);
+}
+.input-hint, .input-sub, .input-rec {
+  font-size: 11.5px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.input-rec { color: var(--secondary); }
+.input-q {
+  font-size: var(--ui);
+  font-weight: 560;
+  color: var(--ink);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.input-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.input-chip {
+  font-size: 11.5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: var(--well);
+  color: var(--ink);
+  box-shadow: inset 0 0 0 1px var(--hairline);
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.input-chip:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--blue) 14%, transparent);
+  color: var(--blue);
+}
+.input-card textarea {
+  width: 100%;
+  min-height: 48px;
+  padding: 7px 9px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--well);
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--small);
+  resize: vertical;
+  box-sizing: border-box;
+}
+.input-err {
+  font-size: 11.5px;
+  color: var(--danger);
+  overflow-wrap: anywhere;
+}
+.input-err:empty { display: none; }
+.input-foot {
+  display: flex;
+  justify-content: flex-end;
+}
+.input-send {
+  height: 28px;
+  padding: 0 12px;
+  border-radius: 9px;
+  font-size: 12px;
+}

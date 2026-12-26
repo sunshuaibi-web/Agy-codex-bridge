@@ -17,7 +17,11 @@
 2. **Inspect the answer.** A new ID on each attempt can create two jobs. Expand the reply to see the suggested test.
 3. **Challenge the fix.** Drag `high` to `ultra` if supported and press ✓. Ask for a test that drops the first acknowledgement, reuses the request ID, and checks both the job ID and the queue count. Then change the ID and expect a new job.
 
-Saving sets the next turn’s preference without calling a model. The earlier reply still says `high`. The six effort levels depend on the live model catalog.
+Saving sets the next turn’s preference without calling a model. The earlier reply still says `high`. The six slider positions depend on the live model catalog. Models that support persistent reasoning also show **∞**. Press ✓ to save it. Turn ∞ off to restore your previous level.
+
+For native planning, call `ask_codex` with `collaboration_mode="plan"` and `access="read-only"`. Add `effort="persistent"` on supported models, or pass `goal` (and optional `goal_budget`) to activate native multi-turn `/goal` execution (`manage_codex_goal` pauses, resumes, or clears an active goal). Use `override_scope="turn"` for a one-time override of a pinned preference. The running job keeps its original permissions and time limits.
+
+The speech bubble beside Stop sends a follow-up to the active turn without interrupting Plan, Persistent, or Goal mode (`steer_codex(job_id, message)`). When Codex asks a structured question (`requestUserInput`, `consult_antigravity`, or async questions), the bridge surfaces a `waiting_for_input` prompt immediately to Antigravity and the sidebar card—reply via `reply_codex_input` or directly in the panel to resume the exact same turn. See [mode and recovery limits](docs/architecture.md#native-codex-modes).
 
 <p align="center">
 <picture>

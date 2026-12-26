@@ -17,7 +17,11 @@
 2. **展开原始答复。** 如果每次重试都生成新标识，队列可能多出一条记录。展开卡片查看建议的回归测试。
 3. **把结论变成验收条件。** 在支持相应档位的模型上从 `high` 拖到 `ultra`，点 ✓。请它模拟第一次回执丢失，用原请求标识重试，核对任务 ID 相同且队列只有一条记录。再换新标识，确认新任务仍能入队。
 
-保存只设置下轮偏好，不发起模型调用。旧回复仍标记 `high`。六档强度按实时目录提供的模型能力开放。
+保存只设置下轮偏好，不发起模型调用。旧回复仍标记 `high`。六档滑块按模型能力开放。支持持续推理的模型会额外显示 **∞**，点 ✓ 保存，关闭 ∞ 可恢复上一档。
+
+原生规划可在 `ask_codex` 传入 `collaboration_mode="plan"` 和 `access="read-only"`。支持的模型可同时指定 `effort="persistent"`，或传入 `goal`（及可选 `goal_budget`）开启原生多轮 `/goal` 模式（可通过 `manage_codex_goal` 暂停、恢复或清除）。只想本轮覆盖已固定的偏好时，传 `override_scope="turn"`。原有权限与超时上限继续生效。
+
+点停止按钮旁的对话图标，可在不中断 Plan / Persistent / Goal 模式的前提下向当前回合补充指令（或由原桥接进程调用 `steer_codex(job_id, message)`）。当 Codex 中途发起原生反问、动态咨询 `consult_antigravity` 或异步提问时，桥接会立刻进入 `waiting_for_input` 并同步推送到当前 Antigravity 与右侧面板，通过 `reply_codex_input` 或面板卡片回复即可原回合无缝续跑，详见[模式与恢复边界](docs/architecture.md#native-codex-modes)。
 
 <p align="center">
 <picture>

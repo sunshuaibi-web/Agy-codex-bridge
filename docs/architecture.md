@@ -17,6 +17,20 @@ Codex MCP          -> MCP stdio --mode antigravity -> agy stream-json
 4. Codex receives the model, effort, cwd and sandbox on each turn. The client unsubscribes on exit. The reverse adapter serializes CLI sessions and persists public response text. It requires the read-only agent for default reviews.
 5. The visible panel polls active jobs every 1.2 seconds and backs off to 12 seconds while idle. A hidden panel resumes from the last rendered cursor. The server coalesces text by job and item. Markdown is built with DOM nodes. The host provides theme variables.
 
+## Native Codex modes
+
+The bridge opts into the experimental app-server API. It checks `effort="persistent"` against the selected model’s advertised reasoning efforts. The slider stores a separate previous effort for switching back. Persistent reasoning still observes the same watchdog and wall limit.
+
+`collaboration_mode="plan"` applies to one turn. Set `access="read-only"` explicitly for planning. A normal follow-up resumes in default mode. Plan deltas and completed items share an item ID, so completed text replaces the streamed draft. A separate final answer can follow the plan.
+
+For mid-turn bidirectional feedback without interrupting the active mode or breaking recursion isolation, the bridge handles three native input channels without blocking the app-server reader thread: `item/tool/requestUserInput` (`isBlocking` aware, cleared on `serverRequest/resolved`), the registered read-only dynamic tool `consult_antigravity` (`item/tool/call`), and `agentMessage` items carrying `delivery="async"` with `questions`. Blocking prompts pause the idle watchdog (while preserving cancel and `max_wall_sec`), transition the job to `waiting_for_input`, return immediately from `ask_codex`, and surface a reply card in the sidebar. `reply_codex_input` (or panel `reply_input`) responds on the control channel to resume the same turn.
+
+For long-horizon multi-turn tasks, passing `goal` (and optional `goal_budget`) synchronizes authorized sandbox/model/effort settings via `thread/settings/update` and activates `thread/goal/set` (`origin="user"`). The bridge tracks server-driven continuation turns (`turn/started`, `turn/completed`, `thread/goal/updated`) until a terminal goal status (`complete`, `paused`, `blocked`, `usageLimited`, `budgetLimited`), while keeping `steer_codex`, `reply_codex_input`, and `manage_codex_goal` available mid-goal.
+
+The control pool handles `steer_codex(job_id, message)`, `reply_codex_input`, `manage_codex_goal`, and panel actions without acquiring another work lease. The original process must still own the running turn.
+
+If app-server startup fails, Plan, persistent, and Goal requests fail without falling back to ordinary CLI execution. During quota recovery, the original bridge can restore Plan or Goal. If only desktop queueing or CLI recovery remains, a bridge Plan or Goal reservation requires manual review (`needs_check`).
+
 ## Time and accounting
 
 After 120 seconds poll `get_codex_task_status` or `get_antigravity_task_status` with the returned job ID and cursor. Use the corresponding cancel tool to stop work. Idle defaults to 300 seconds (60–1800), wall time to 3600 (120–7200). Legacy `timeout_sec` sets a wall limit of at least 600 seconds when the new limit is absent. Progress must be observable. A disconnected client may leave delivery uncertain.
