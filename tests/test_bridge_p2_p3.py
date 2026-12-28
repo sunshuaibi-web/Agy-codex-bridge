@@ -684,6 +684,54 @@ class TestBridgeP2P3(unittest.TestCase):
         self.assertEqual(job2["status"], "needs_check")
         self.assertEqual(interrupts2, [])
 
+    def test_p3_goal_ignores_stale_cleared_and_includes_prompt_context(self):
+        seen_objectives = []
+        state = {"status": "active"}
+
+        def handler(srv, msg):
+            if "method" not in msg:
+                return
+            m = msg["method"]
+            if m == "thread/start":
+                srv.push({"id": msg["id"], "result": {"thread": {"id": "thr-gfix"}, "model": "gpt-6.3-astra", "modelProvider": "openai"}})
+            elif m == "thread/settings/update":
+                srv.push({"id": msg["id"], "result": {}})
+                # Stale cleared notification emitted before goal/set
+                srv.push({"method": "thread/goal/cleared", "params": {"threadId": "thr-gfix"}})
+            elif m == "thread/goal/set":
+                seen_objectives.append(msg["params"]["objective"])
+                srv.push({"id": msg["id"], "result": {"goal": {"status": "active"}}})
+                # Replacement cleared event arrives right before Turn 1 starts
+                srv.push({"method": "thread/goal/cleared", "params": {"threadId": "thr-gfix"}})
+                srv.push({"method": "turn/started", "params": {"threadId": "thr-gfix", "turn": {"id": "gt1"}}})
+                srv.push({"method": "item/completed", "params": {"threadId": "thr-gfix", "turnId": "gt1", "item": {"id": "m1", "type": "agentMessage", "text": "Goal actually ran", "phase": "final_answer"}}})
+                state["status"] = "complete"
+                srv.push({"method": "turn/completed", "params": {"threadId": "thr-gfix", "turn": {"id": "gt1", "status": "completed"}}})
+            elif m == "thread/goal/get":
+                srv.push({"id": msg["id"], "result": {"goal": {"status": state["status"]}}})
+            elif m == "thread/unsubscribe":
+                srv.push({"id": msg["id"], "result": {}})
+
+        srv = FakeAppServer(handler)
+        attach_fake_client(self.bridge, srv)
+        jid = self.bridge.submit({
+            "prompt": "Detailed file pointers and 8 items",
+            "goal": "Short goal summary",
+            "topic": "p3-stale-clear",
+            "cwd": str(self.work),
+            "access": "read-only",
+        })
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            job = self.store.job(jid)
+            if job["status"] == "completed":
+                break
+            time.sleep(0.05)
+        self.assertEqual(job["status"], "completed")
+        self.assertEqual(job["goal_turns"], 1)
+        self.assertIn("Goal actually ran", job["result"])
+        self.assertIn("Detailed file pointers and 8 items", seen_objectives[0])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -773,6 +773,7 @@ class Client:
             eff=args.get("effort") or "medium"
             mdl=args.get("model") or res.get("model")
             mode=args.get("collaboration_mode","default")
+            pending_goal_prompt=None
             if is_goal:
                 # Sync authorized sandbox/approval/model/effort on thread before activating Goal auto-turns.
                 settings_update={"threadId":tid,"cwd":job["cwd"],"approvalPolicy":"never",
@@ -786,7 +787,21 @@ class Client:
                     self.rpc("thread/settings/update",settings_update)
                 except Exception:
                     pass
-                gparams={"threadId":tid,"objective":goal_text,"status":"active","origin":"user"}
+                # Drain stale pre-goal notifications (e.g. from thread/resume or settings update) before thread/goal/set.
+                while True:
+                    try:
+                        chan.get_nowait()
+                    except queue.Empty:
+                        break
+                prompt_text=(args.get("prompt") or "").strip()
+                effective_objective=goal_text
+                if prompt_text and prompt_text!=goal_text:
+                    merged=f"{goal_text}\n\n详细要求与上下文：\n{prompt_text}"
+                    if len(merged)<=4000:
+                        effective_objective=merged
+                    else:
+                        pending_goal_prompt=prompt_text
+                gparams={"threadId":tid,"objective":effective_objective,"status":"active","origin":"user"}
                 if args.get("goal_budget") is not None:
                     gparams["tokenBudget"]=int(args["goal_budget"])
                 try:
@@ -928,21 +943,51 @@ class Client:
                         if tid in self.active_goals:
                             self.active_goals[tid]["status"]=goal_status
                     if goal_status in GOAL_TERMINAL and not turn:
+                        if not chan.empty():
+                            continue
+                        if goal_turns==0:
+                            try:
+                                live_goal=(self.rpc("thread/goal/get",{"threadId":tid}).get("goal") or {})
+                                if live_goal.get("status")=="active":
+                                    goal_status="active"
+                                    self.store.update_meta(jid,goal_status="active")
+                                    continue
+                            except Exception:
+                                pass
                         if goal_status=="usageLimited" and job["access"] in PROMPTS:
                             q=self.quota(True)
                             win=q.get("5h",{})
                             if self.store.get("auto_detect_5h") and win.get("used",0)>=100 and win.get("reset"):
                                 import os
                                 self.store.reserve(tid,turn or f"goal-{jid[:8]}",job["cwd"],job["access"],win["reset"],os.getpid())
-                        return dict(reply=stream.answer(),session_id=tid,model=args["model"],effort=args["effort"],
+                        reply_text=stream.answer()
+                        if goal_turns==0 and not reply_text.strip():
+                            raise RuntimeError(f"Goal 未进入执行即结束（status={goal_status}，0 轮）")
+                        return dict(reply=reply_text,session_id=tid,model=args["model"],effort=args["effort"],
                                     usage=usage.value,files=changes,goal_status=goal_status,goal_turns=goal_turns)
                     continue
                 if method=="thread/goal/cleared" and is_goal:
+                    if not turn:
+                        if not chan.empty():
+                            continue
+                        # Replacement/stale cleared notifications can arrive right before Turn 1 starts; verify live state first.
+                        try:
+                            live_goal=(self.rpc("thread/goal/get",{"threadId":tid}).get("goal") or {})
+                            if live_goal.get("status")=="active":
+                                goal_status="active"
+                                self.store.update_meta(jid,goal_status="active")
+                                continue
+                        except Exception:
+                            pass
+                        goal_status="paused"
+                        self.store.update_meta(jid,goal_status="paused")
+                        reply_text=stream.answer()
+                        if goal_turns==0 and not reply_text.strip():
+                            raise RuntimeError("Goal 被提前清除（0 轮无输出）")
+                        return dict(reply=reply_text,session_id=tid,model=args["model"],effort=args["effort"],
+                                    usage=usage.value,files=changes,goal_status="paused",goal_turns=goal_turns)
                     goal_status="paused"
                     self.store.update_meta(jid,goal_status="paused")
-                    if not turn:
-                        return dict(reply=stream.answer(),session_id=tid,model=args["model"],effort=args["effort"],
-                                    usage=usage.value,files=changes,goal_status="paused",goal_turns=goal_turns)
                     continue
                 if method=="turn/started" and is_goal:
                     new_turn=(p.get("turn") or {}).get("id")
@@ -955,8 +1000,23 @@ class Client:
                         self.store.execute("UPDATE jobs SET turn_id=? WHERE id=?",(turn,jid))
                         self.store.update_meta(jid,goal_turns=goal_turns)
                         self.store.event(jid,"status",f"Goal 第 {goal_turns} 轮执行中")
+                        if pending_goal_prompt and goal_turns==1:
+                            extra=pending_goal_prompt
+                            pending_goal_prompt=None
+                            try:
+                                self.rpc("turn/steer",dict(threadId=tid,expectedTurnId=turn,
+                                                           input=[dict(type="text",text=extra)]))
+                            except Exception:
+                                pass
                     continue
                 event_turn=p.get("turnId") or (p.get("turn") or {}).get("id")
+                if is_goal and turn is None and event_turn:
+                    turn=event_turn
+                    goal_turns+=1
+                    with self.lock:
+                        self.active_turns[tid]=(turn,watchdog)
+                    self.store.execute("UPDATE jobs SET turn_id=? WHERE id=?",(turn,jid))
+                    self.store.update_meta(jid,goal_turns=goal_turns)
                 if not is_goal and event_turn and turn and event_turn!=turn:
                     continue
                 if is_goal and event_turn and turn and event_turn!=turn:
