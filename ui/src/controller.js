@@ -587,6 +587,20 @@ export function mount(
   const bubbles = new Map();
   const jobPhases = new Map();
   const limitFailedJobs = new Set();
+  const dismissedLimitJobs = new Set();
+  try {
+    const saved = JSON.parse(localStorage.getItem("agy_bridge_dismissed_limits") || "[]");
+    if (Array.isArray(saved)) saved.forEach((id) => dismissedLimitJobs.add(String(id)));
+  } catch {}
+  function dismissLimitJob(jobId, bar) {
+    if (!jobId) return;
+    dismissedLimitJobs.add(String(jobId));
+    bar?.remove();
+    try {
+      localStorage.setItem("agy_bridge_dismissed_limits", JSON.stringify([...dismissedLimitJobs].slice(-100)));
+    } catch {}
+    call("panel_action", { action: "dismiss_limit", payload: { job_id: String(jobId) } }).catch(() => {});
+  }
 
   const labels = {
     waiting: "待重置",
@@ -1606,14 +1620,23 @@ export function mount(
 
     renderMessages(data);
     renderPendingInputs(data);
+    if (Array.isArray(data.dismissed_limit_jobs)) {
+      for (const id of data.dismissed_limit_jobs) dismissedLimitJobs.add(String(id));
+    }
 
     const pending = new Map(
       [...$("active").children].map((x) => [x.dataset.key, x]),
     );
+    let hasNewerActiveOrDone = false;
     for (const j of data.jobs) {
       const live = ["running", "waiting_for_input", "queued", "stopping"].includes(j.status);
       const reserve =
-        j.status === "failed" && j.thread_id && limitFailedJobs.has(j.id);
+        !hasNewerActiveOrDone &&
+        j.status === "failed" &&
+        j.thread_id &&
+        limitFailedJobs.has(j.id) &&
+        !dismissedLimitJobs.has(String(j.id));
+      if (live || j.status === "completed") hasNewerActiveOrDone = true;
       if (!live && !reserve) continue;
       const key = String(j.id) + (live ? ":live" : ":reserve");
       let bar = pending.get(key);
@@ -1638,11 +1661,23 @@ export function mount(
             )
           : div(
               "line recovery",
-              "5h 限额中断",
-              button(
-                "预约重置后续跑",
-                () => action("reserve", { thread_id: j.thread_id }),
-                "done",
+              span("recovery-label", t("5h 限额中断", "5h limit hit")),
+              div(
+                "recovery-actions",
+                button(
+                  t("预约重置后续跑", "Resume on reset"),
+                  async () => {
+                    await action("reserve", { thread_id: j.thread_id });
+                    dismissLimitJob(j.id, bar);
+                  },
+                  "done",
+                ),
+                btn(
+                  "plain dismiss-limit",
+                  t("关闭提示", "Dismiss"),
+                  () => dismissLimitJob(j.id, bar),
+                  ic("X", 14),
+                ),
               ),
             );
         bar.dataset.key = key;

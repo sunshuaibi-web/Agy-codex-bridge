@@ -424,6 +424,29 @@ strong {
   color: var(--danger);
   background: color-mix(in srgb, var(--danger) 8%, var(--bg));
 }
+.line.recovery .recovery-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.line.recovery .recovery-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+.line.recovery .dismiss-limit {
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  color: var(--muted);
+  flex: none;
+}
+.line.recovery .dismiss-limit:hover {
+  color: var(--ink);
+  background: color-mix(in srgb, var(--danger) 14%, transparent);
+}
 .clock {
   font-size: var(--small);
   font-weight: 480;

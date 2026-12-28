@@ -546,6 +546,7 @@ class Bridge:
                     active_job_id=active_job["id"] if active_job else "",
                     active_conversation=active_job["conversation"] if active_job else -1,
                     pending_inputs=pending_inputs,
+                    dismissed_limit_jobs=s.get("dismissed_limit_jobs",[]),
                     events=events,cursor=max((e["seq"] for e in events),default=args.get("cursor",0)),
                     jobs=s.rows("""SELECT id,status,thread_id,access,started_at,last_event_ts,abort_reason,
                         coalesce(duration_sec,? - started_at) duration_sec,
@@ -633,6 +634,14 @@ class Bridge:
                 db.executemany("UPDATE settings SET value=? WHERE key=?",[(packed(v),k) for k,v in p.items()])
         elif action=="reserve":
             wake.discover(self.store,p["thread_id"])
+        elif action=="dismiss_limit":
+            jid=str(p.get("job_id") or "").strip()
+            if not jid:
+                raise ValueError("缺少 job_id")
+            items=[x for x in (self.store.get("dismissed_limit_jobs",[]) or []) if isinstance(x,str) and x!=jid]
+            items.append(jid)
+            self.store.set("dismissed_limit_jobs",items[-100:])
+            return {"ok":True}
         elif action=="cancel_wakeup":
             if not self.store.execute("UPDATE wakeups SET status='cancelled' WHERE id=? AND status='waiting'",(int(p["id"]),)):
                 raise ValueError("仅待投递项可取消")

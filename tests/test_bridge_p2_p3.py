@@ -732,6 +732,12 @@ class TestBridgeP2P3(unittest.TestCase):
         self.assertIn("Goal actually ran", job["result"])
         self.assertIn("Detailed file pointers and 8 items", seen_objectives[0])
 
+    def test_dismiss_limit_banner_persistence(self):
+        res = self.bridge.action({"action": "dismiss_limit", "payload": {"job_id": "job-5h-1"}})
+        self.assertTrue(res["ok"])
+        panel_data = self.bridge.panel({})
+        self.assertIn("job-5h-1", panel_data["dismissed_limit_jobs"])
+
 
 if __name__ == "__main__":
     unittest.main()
